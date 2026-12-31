@@ -14,6 +14,12 @@ function reject($fn,$msg) {
 }
 class Sim extends Driver {
     public bool $registerInterface=true;
+    public array $notices=[];
+    public bool $failNotify=false;
+    function sendRestartNotice(array $next): void {
+        if ($this->failNotify) throw new \RuntimeException('Notification service offline');
+        $this->notices[]=$next['sha256'];
+    }
     public string $release,$reply='';
     public string $update='bad';
     function downloadPlugin(): string { return $this->update; }
@@ -153,6 +159,7 @@ reject(fn()=>$d->refresh(),'Low storage blocks new package');
 $lowSpace=false;
 ok(str_contains($d->status(),'Rollback  6.18.60-Unraid') && str_contains($d->status(),'Waiting for driver'),'Low storage preserves existing package');
 $d->refresh();
+ok(!$d->notices && $d->pendingRestart()===null,'Future OS packages do not trigger restart alerts');
 ok($d->stage($all)===0 && count($d->loaded)===1,'Automatic staging and reinstallation do not touch live driver');
 ok(str_contains($d->status(),'Next boot  6.18.64-Unraid') && str_contains($d->status(),'Rollback  6.18.60-Unraid'),'Pending and previous images checked independently');
 reject(fn()=>$d->current(),'Pending image does not match running kernel');
@@ -182,11 +189,35 @@ $bad=$b;
 $bad['sig'][0]=$bad['sig'][0]==='A'?'B':'A';
 reject(fn()=>$d->stage(json_encode(['records'=>[$bad]])),'Damaged signature');
 reject(fn()=>$d->stage(read($root.'/wrong.json')),'Signed package with mismatched vermagic');
-$d->stage(read($root.'/new.json'));
+$d->reply=read($root.'/new.json');
+$d->refresh();
+ok(!$d->notices && !str_contains($d->status(),'Restart required'),'Same binary in a new revision stays quiet');
+// Model an earlier running module while the real signed replacement is on disk.
+$active=read($d->run.'/active');
+$old=obj($active);
+$old[4]=hash('sha256','simulated older binary');
+save($d->run.'/active',json_encode($old));
+$d->failNotify=true;
+$d->refresh();
+ok(!$d->notices && str_contains($d->status(),'Restart notification failed'),'Failed alert leaves staging intact');
+$d->failNotify=false;
+$d->refresh();
+$d->refresh();
+ok($d->notices===[$d->current()[0]['sha256']] && str_contains($d->status(),'Restart required to activate Realtek RTL8127'),
+   'Repeated checks deliver one restart notice and a persistent status reminder');
+copy("$root/7.4.0.bzimage","$root/boot/bzimage");
+ok($d->pendingRestart()===null,'Different pending image suppresses reminder');
+copy("$root/7.4.1.bzimage","$root/boot/bzimage");
+unlink("$dev/driver");
+ok($d->pendingRestart()===null,'No restart reminder for a detached adapter');
+symlink('mock/r8127',"$dev/driver");
+save($d->run.'/active',$active);
+$d->reply=$all;
 ok($d->stage($all)===0 && $d->current()[0]['revision']===$next,'Older catalog cannot downgrade a signed revision');
 boot('7.4.1');
 $d->early($slot);
 ok(end($d->loaded)[1]===$next,'New revision is tried on reboot');
+ok(!str_contains($d->status(),'Restart required') && count($d->notices)===1,'Reminder clears after boot and ignores the older fallback');
 $d->refresh();
 ok(($d->state($id)['trial']??0)===$next && $d->state($id)['good']===$revB,'Catalog refresh cannot confirm a trial');
 copy("$root/7.4.0.bzimage","$root/boot/bzimage");

@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Bench preview · 2026.12.31b**
+**Bench preview · 2026.12.31c**
 
 This source tree contains build tools and tests. No public installer or update catalog has been released. Read the [review and release checklist](REVIEW.md) before any hardware trial.
 
@@ -45,6 +45,12 @@ Beta coverage was tested with simulated Next and USB Creator entries. The live f
 
 **Recovery** — Boot Unraid Safe Mode from the console to skip the loader. Alternatively remove only `/boot/config/plugins/unraid-rtl8127/slot` from the boot storage while offline. Disabling or removing the plugin leaves the running driver alone. Removal clears the plugin's own rule, schedule and settings page and retains its inactive driver cache. Use the stock rollback process if the OS itself must be rolled back.
 
+## Restart notifications
+
+Unraid sends a **Realtek RTL8127 driver update — restart required** notification when the enabled adapter is running the plugin's driver and a newer signed revision with different module contents is ready for the same boot image. The message shows the driver version and revision and links to **Settings → RTL8127 Driver**. It uses Unraid's normal notification settings. You decide when to restart.
+
+The plugin checks after installation and successful manual or scheduled refreshes. Repeated checks for the same replacement do not send duplicate notices. The settings reminder clears once the new revision loads or is no longer the next eligible driver. A plugin-only change, a repair of the same binary, a future OS image, an unconfirmed replacement falling back to an older driver or a disabled loader does not trigger the alert. A failed notification command leaves the update staged and is retried on a later successful check.
+
 ## Update behaviour
 
 The install/update hook and local checks at 00:17, 06:17, 12:17 and 18:17 use a fixed HTTPS catalog URL. Each signed record includes its compressed package. It is checked against the embedded public key, compressed and raw SHA-256, architecture, driver name, version, PCI alias, dependencies and kernel version string. Files are committed by same-directory rename and retained per image and revision. If storage drops below the reserve, staging stops.
@@ -66,7 +72,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")"; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2026.12.31b
+python3 tools/package.py --key "$BENCH_KEY" --version 2026.12.31c
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 

@@ -25,6 +25,18 @@ cp "$W/dist/unraid-rtl8127.plg" "$d/root/tmp/"
 mkdir -p "$d/root/tmp/old"
 cp "$inputs/previous/unraid-rtl8127.plg" "$d/root/tmp/old/"
 cp "$W/dist/catalog.json" "$d/root/tmp/"
+cat > "$d/root/tmp/notice.php" <<'END'
+<?php
+namespace RTL8127;
+require '/usr/local/emhttp/plugins/unraid-rtl8127/driver.php';
+// Only the boot decision is simulated. Exercise the stock notification program.
+$test=new class extends Driver {
+    function pendingRestart(): ?array { return $this->choose(sha('/boot/bzimage'))[0]; }
+};
+$test->notifyRestart();
+$test->notifyRestart();
+check(count(glob($test->run.'/notified-*'))===1,'Notification marker missing');
+END
 cat > "$d/root/tmp/wget" <<'END'
 #!/bin/bash
 [[ $* == *"https://raw.githubusercontent.com/holloway25/unraid-rtl8127/main/unraid-rtl8127.plg"* ]] || exit 1
@@ -107,6 +119,12 @@ if [[ $MODE != catalog ]]; then
   grep "Gen 4 x1" /tmp/status
   grep "below the card maximum" /tmp/status
   grep "eth6 / 10000 Mb/s" /tmp/status
+  mkdir -p /tmp/notifications/unread /tmp/notifications/archive
+  php /tmp/notice.php
+  test "$(find /tmp/notifications/unread -name "*.notify" | wc -l)" = 1
+  grep -i "restart required" /tmp/notifications/unread/*.notify
+  grep "Restart Unraid when convenient" /tmp/notifications/unread/*.notify
+  grep "/Settings/RTL8127" /tmp/notifications/unread/*.notify
 fi
 
 plugin remove unraid-rtl8127.plg

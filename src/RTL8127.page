@@ -34,7 +34,7 @@ try {
 <div style="max-width:860px;padding:1em">
 <h2>Realtek RTL8127ATF SFP+ · Bench preview</h2>
 <p>The shared driver also supports copper cards. Verify the selected PCI address against the physical adapter.</p>
-<p>Driver packages are checked every six hours. Staging leaves the running network alone. Refresh this page after staging an OS update to check the next boot image.</p>
+<p>Driver packages are checked every six hours. Unraid will notify you when a restart is needed to activate an updated driver. The plugin never restarts the server. Reload status after staging an OS update to check the next boot image.</p>
 <strong><?=$escape8127($rtlNotice)?></strong>
 <pre style="white-space:pre-wrap;overflow-wrap:anywhere"><?=$escape8127($rtlText)?></pre>
 <form method="post">

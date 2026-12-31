@@ -1,4 +1,4 @@
-# Release review for 2026.12.31b
+# Release review for 2026.12.31c
 
 **Status — Ready for source review. Hardware validation and production distribution remain open.**
 
@@ -8,8 +8,8 @@
 | --- | --- |
 | Rebuilds | All four pinned modules matched their recorded SHA-256. Each target compiled twice with identical results. The build checked 177 imported symbols per image. |
 | Discovery | 12 offline checks covered simulated betas, a missing channel, a changed digest, duplicate aliases and interrupted downloads. The live scan covered 7.4.0, 7.4.1 and both 7.4.2 RCs. |
-| Package and simulated boot | 75 checks covered signatures, SFP+ code, PCIe readings, wrong image or build ID, low storage, rejected probes, deferral, trial confirmation and rollback. The udev rule also passed syntax verification. |
-| Plugin manager | All 12 combinations of four stock Unraid userspaces and three update paths passed in isolated filesystems. Network downloads and device readings were simulated. Native and signed upgrades included an offline reinstall. |
+| Package and simulated boot | 82 checks covered signatures, SFP+ code, PCIe readings, wrong image or build ID, low storage, rejected probes, deferral, trial confirmation, rollback and restart notices. The udev rule also passed syntax verification. |
+| Plugin manager | All 12 combinations of four stock Unraid userspaces and three update paths passed in isolated filesystems. Network downloads and device readings were simulated. Native and signed upgrades included an offline reinstall. A simulated update decision exercised the stock notification program in isolation. Delivery to external agents and email was not tested. |
 | Workflow | The workflow passed actionlint and the shell scripts passed ShellCheck locally. No hosted GitHub run or public update was performed. |
 
 ## Behaviour that matters during a trial

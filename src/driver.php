@@ -141,10 +141,55 @@ class Driver {
     function fetch(): string {
         return run(['/usr/bin/curl','-q','-fsS','--proto','=https','--connect-timeout','5','--max-time','40','--max-filesize','16777216',URL],16777216);
     }
+    function pendingRestart(): ?array {
+        $slot=$this->slot();
+        if (!$slot || !is_file($this->run.'/active') || !is_file($this->rule) ||
+            !is_file($this->root.'/boot/config/plugins/unraid-rtl8127.plg')) return null;
+        try {
+            [$activeSlot,$image,$rev,$kernel,$hash]=obj(read($this->run.'/active'));
+            if ($activeSlot!==$slot || $kernel!==$this->kernel() || !is_int($rev) || $rev<1 ||
+                !is_string($hash) || !preg_match('/\A[a-f0-9]{64}\z/',$hash) || trim(read($this->rule))!==RULE) return null;
+            if (basename((string)@readlink($this->target($slot).'/driver'))!=='r8127') return null;
+            // Use the same signed, fallback-aware selection as the early loader.
+            // A staged OS image with a different kernel must not prompt a reboot.
+            [$next]=$this->current();
+            if ($next['image']!==$image || $next['revision']<=$rev || $next['sha256']===$hash) return null;
+            return $next;
+        } catch (\Throwable $e) {
+            // An unverified package or unknown boot target cannot justify a restart.
+            return null;
+        }
+    }
+    function sendRestartNotice(array $next): void {
+        check($this->root==='','Notifications disabled in simulated filesystems');
+        $driver=$next['driver'];
+        $rev=$next['revision'];
+        run(['/usr/local/emhttp/plugins/dynamix/scripts/notify',
+             '-e','RTL8127 driver '.substr($next['sha256'],0,12),'-x','-i','normal',
+             '-s','Realtek RTL8127 driver update — restart required',
+             '-d',"Restart Unraid when convenient to activate $driver (revision $rev). The current driver stays active until then.",
+             '-l','/Settings/RTL8127']);
+    }
+    function notifyRestart(): void {
+        try {
+            $next=$this->pendingRestart();
+            if (!$next) return;
+            $marker=$this->run.'/notified-'.$next['sha256'];
+            if (is_file($marker)) return;
+            $this->sendRestartNotice($next);
+            save($marker,"sent\n");
+            @unlink($this->run.'/notification-error');
+        } catch (\Throwable $e) {
+            // Retry on the next check without failing installation or driver staging.
+            try { save($this->run.'/notification-error','Restart notification failed. Will retry on the next check.'); }
+            catch (\Throwable $ignored) { error_log('RTL8127 restart notification failed'); }
+        }
+    }
     function refresh(): string {
         try {
             $json=$this->fetch();
             $n=$this->stage($json);
+            $this->notifyRestart();
             $msg="$n new or repaired packages";
             return $json;
         } catch (\Throwable $e) {
@@ -393,6 +438,10 @@ class Driver {
                 $lines[]="Loaded at boot  $slot / $kernel / rev $rev / ".($confirmed?'confirmed':'awaiting confirmation');
             } catch (\Throwable $e) { $lines[]='Cannot read active driver state'; }
         }
+        if ($pending=$this->pendingRestart()) {
+            $lines[]='Restart required to activate Realtek RTL8127 '.$pending['driver'].' (revision '.$pending['revision'].').';
+            if (is_file($this->run.'/notification-error')) $lines[]=read($this->run.'/notification-error');
+        }
         foreach (['error','refresh'] as $f) if (is_file($this->run.'/'.$f)) $lines[]=ucfirst($f).'  '.read($this->run.'/'.$f);
         $lines[]='Cached kernel images  '.count(glob($this->base.'/cache/*',GLOB_ONLYDIR)?:[]);
         return implode("\n",$lines)."\n";
@@ -408,6 +457,7 @@ function main(array $argv): void {
             $d->stage(read(APP.'/seed.json'));
             save($d->base.'/driver.php',read(__FILE__));
             save($d->base.'/rtl8127.cron',"17 */6 * * * /usr/bin/php ".APP."/driver.php scheduled 2>&1 | /usr/bin/logger -t unraid-rtl8127\n");
+            $d->notifyRestart();
             echo "RTL8127 packages staged. Existing network unchanged.\n";
             break;
         case 'scheduled':
