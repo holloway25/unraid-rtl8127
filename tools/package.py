@@ -47,7 +47,7 @@ def package(key,version,dest):
     php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
     xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
                    pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    ET.SubElement(xml,'CHANGES').text='Bench preview. Offline driver cache and opt-in PCI selection. Verify recovery access before testing.'
+    ET.SubElement(xml,'CHANGES').text='Offline driver cache, opt-in PCI selection, link status and restart notifications. Hardware validation is pending. Verify independent console access before enabling the loader.'
     def file(name,data,mode='0644'):
         f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)
         ET.SubElement(f,'SHA256').text=sha(data)

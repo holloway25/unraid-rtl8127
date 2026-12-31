@@ -1,10 +1,14 @@
 # RTL8127 for Unraid 7.4
 
-**Bench preview · 2026.12.31c**
+**Release 2026.12.31d** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
-This source tree contains build tools and tests. No public installer or update catalog has been released. Read the [review and release checklist](REVIEW.md) before any hardware trial.
+In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
-One local plugin file includes four kernel-specific Realtek drivers. Installation stages them and leaves the running network alone. Physical RTL8127ATF hardware, initial binding, reloading during Unraid network setup and 10 GbE operation remain untested. Use a spare machine with independent console access.
+```text
+https://raw.githubusercontent.com/holloway25/unraid-rtl8127/main/unraid-rtl8127.plg
+```
+
+**Hardware validation is pending.** Use a spare system with a separate management adapter and independent console access. Installation stages the drivers and leaves the loader disabled on first install. Read the [review and recovery checklist](REVIEW.md) before enabling it. Initial binding, the second udev pass and 10 GbE operation still require a physical test.
 
 | Unraid | x86-64 kernel | Realtek driver | Compressed module |
 | --- | --- | --- | ---: |
@@ -33,13 +37,13 @@ The builder reads the kernel release and build ID directly from the verified boo
 
 Starting with only 7.4.0 and 7.4.1 registered, the live check selected both RCs. After staging both, the same check returned no further builds. The release numbers and kernel versions in the target files record results. Future versions do not need to be added to the watcher in advance.
 
-Beta coverage was tested with simulated Next and USB Creator entries. The live feeds supplied no 7.4 beta archive during this check. This preview contains no historical beta drivers.
+Beta coverage was tested with simulated Next and USB Creator entries. The live feeds supplied no 7.4 beta archive during this check. This release contains no historical beta drivers.
 
 ## Local bench trial
 
-1. Verify the checksum and copy `dist/unraid-rtl8127.plg` to `/tmp/unraid-rtl8127.plg` on an isolated test machine. Keep a separate management adapter and a working copy of the boot configuration.
-2. Run `plugin install /tmp/unraid-rtl8127.plg` from the test machine's local console. In **Settings → RTL8127 Driver**, check the pending image and the selected PCI device. A missing remote catalog is expected until publication. All four included packages work offline.
-3. The early loader starts disabled. Confirm the device address and recovery console before enabling it. This preview requires exactly one matching Realtek card. It refuses an already bound or reserved device and never unbinds another driver. Multiple matching devices are unsupported.
+1. Verify the checksum and copy the downloaded `unraid-rtl8127.plg` to `/tmp/unraid-rtl8127.plg` on an isolated test machine. Keep a separate management adapter and a working copy of the boot configuration.
+2. Run `plugin install /tmp/unraid-rtl8127.plg` from the test machine's local console. In **Settings → RTL8127 Driver**, check the pending image and the selected PCI device. All four included packages work offline.
+3. The early loader starts disabled. Confirm the device address and recovery console before enabling it. This release requires exactly one matching Realtek card. It refuses an already bound or reserved device and never unbinds another driver. Multiple matching devices are unsupported.
 4. Reboot the bench machine manually. Check `lspci -nnk`, `ethtool -i <interface>`, link speed, VLANs and management access. Verify the expected interface after the second udev pass. Exercise reconnect, cold boot and sustained traffic. Only then confirm the working link. Confirmation requires the selected interface to have carrier, the expected driver binding, a matching running kernel and a verified local package. Downloads never confirm a trial.
 5. After staging a normal OS update, reload status. It rechecks the actual next image and previous image. A missing package means postpone the reboot. The status is advisory. Test deferral, offline upgrade and rollback in both directions before wider use.
 
@@ -57,11 +61,11 @@ The install/update hook and local checks at 00:17, 06:17, 12:17 and 18:17 use a 
 
 Boot runs offline. The udev rule checks the configured PCI address, exact boot image, running kernel version and GNU build ID. It prepares a RAM copy for the stock reloader and uses a per-device override. Selection is by image and revision. After a known working revision has been confirmed, an unconfirmed replacement falls back to the confirmed revision at the following boot. After checking recovery access, use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact. Until the first confirmation for a new image there is no earlier working revision for that image.
 
-The plugin code has a separate opt-in signed update check. Native plugin-manager checks use Unraid's normal trust model. The plugin never applies OS updates or initiates a reboot. The local preview uses a bench signing key. A production release needs its own protected signing key and a separately authorised first install.
+The plugin code has a separate opt-in signed update check. Native plugin-manager checks use Unraid's normal trust model. The plugin never applies OS updates or initiates a reboot. Published plugins and catalogs use a dedicated release key. Local test builds use separate keys. Install the public plugin through Unraid to switch from a local test build.
 
 ## Build and verification
 
-Use a case-sensitive x86-64 Linux workspace with the dependencies in [the workflow](.github/workflows/verify.yml). The target files pin each OS archive, boot image, Linux tree, reviewed kernel patch, stock configuration, toolchain and module digest. [OpenWrt's mirror](https://github.com/openwrt/rtl8127/releases/tag/11.017.02) supplies the original-format source archive. A separate comparison to a direct Realtek download and a distribution review remain outstanding.
+Use a case-sensitive x86-64 Linux workspace with the dependencies in [the workflow](.github/workflows/verify.yml). The target files pin each OS archive, boot image, Linux tree, reviewed kernel patch, stock configuration, toolchain and module digest. [OpenWrt's mirror](https://github.com/openwrt/rtl8127/releases/tag/11.017.02) supplies the original-format source archive. The [published source archive](https://github.com/holloway25/unraid-rtl8127/releases/download/2026.12.31d/r8127-11.017.02.tar.bz2) is the exact driver input used for the four modules. Its contents were compared with the pinned mirror tag. A separate comparison with a direct Realtek download remains outstanding.
 
 ```sh
 set -e
@@ -72,7 +76,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")"; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2026.12.31c
+python3 tools/package.py --key "$BENCH_KEY" --version 2026.12.31d
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 
@@ -96,10 +100,10 @@ These tests run the shipped userspace and plugin manager inside isolated filesys
 
 The GitHub Actions workflow is configured for six-hour checks once merged on the default branch. Upstream driver checks run separately so a new vendor release can be flagged while a compatible pinned driver builds for new kernels. A new public release triggers a trial build, packaging with a disposable key and simulated boot tests. Pushes and manual runs also check existing builds. The workflow has read-only repository access and only uploads build evidence. Its working copy is temporary. Until new pins are saved to the repository, the next scheduled run can repeat the build.
 
-The workflow and updates are unpublished. A release maintainer must separately approve the target changes and sign the production plugin and catalog. The expected publication paths are `catalog.json` and `unraid-rtl8127.plg` on the default branch. Production signing keys must stay outside the checkout and build job. The bench key is excluded from the bundle.
+A maintainer reviews target changes and signs the plugin and catalog separately. The live update paths are `catalog.json` and `unraid-rtl8127.plg` on the default branch. Versioned assets are also available under Releases. Keep release signing keys outside the checkout and build job.
 
 ## Licence
 
 This project's original work, including the plugin and build scripts, is licensed under the [GNU General Public License, version 2 only](LICENSE) (`GPL-2.0-only`).
 
-The Realtek driver and other third-party components retain their own licences and copyright notices. The build uses [Linux stable sources](https://www.kernel.org/). The context-adjusted kernel patch in `tools/unraid-context.patch` is derived from the Unraid kernel patches shipped in bzmodules and the corresponding Linux tree. The original input hashes are listed in `tools/unraid-layout.sha256`. The public key in `tools/linux-stable.gpg` verifies the upstream Linux release signature. The repository excludes OS images, Realtek source archives, compiled drivers, generated installers and private signing keys.
+The Realtek driver and other third-party components retain their own licences and copyright notices. The build uses [Linux stable sources](https://www.kernel.org/). The context-adjusted kernel patch in `tools/unraid-context.patch` is derived from the Unraid kernel patches shipped in bzmodules and the corresponding Linux tree. The original input hashes are listed in `tools/unraid-layout.sha256`. The public key in `tools/linux-stable.gpg` verifies the upstream Linux release signature. The installer and catalog embed the compressed drivers. OS images and private keys are excluded. Each release includes the corresponding driver source and licence.
