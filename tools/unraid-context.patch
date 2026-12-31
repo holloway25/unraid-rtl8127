@@ -1,0 +1,420 @@
+--- a/drivers/gpu/drm/drm_edid.c
++++ b/drivers/gpu/drm/drm_edid.c
+@@ -1927,10 +1927,14 @@
+ 		pr_debug("EDID block %d pointer is NULL\n", block_num);
+ 		break;
+ 	case EDID_BLOCK_ZERO:
+-		pr_notice("EDID block %d is all zeroes\n", block_num);
++// limetech - avoid filling syslog
++//		pr_notice("EDID block %d is all zeroes\n", block_num);
++		pr_debug("EDID block %d is all zeroes\n", block_num);
+ 		break;
+ 	case EDID_BLOCK_HEADER_CORRUPT:
+-		pr_notice("EDID has corrupt header\n");
++// limetech - avoid filling syslog
++//		pr_notice("EDID has corrupt header\n");
++		pr_debug("EDID has corrupt header\n");
+ 		break;
+ 	case EDID_BLOCK_HEADER_REPAIR:
+ 		pr_debug("EDID corrupt header needs repair\n");
+--- a/drivers/md/Kconfig
++++ b/drivers/md/Kconfig
+@@ -216,6 +216,23 @@
+ 
+ 	If unsure, say N.
+ 
++config MD_UNRAID
++	bool "unRAID support"
++	depends on MD
++	depends on BLK_DEV_MD
++	depends on !MD_AUTODETECT
++	depends on !MD_LINEAR
++	depends on !MD_RAID0
++	depends on !MD_RAID1
++	depends on !MD_RAID10
++	depends on !MD_RAID456
++	depends on !MD_MULTIPATH
++	depends on !MD_FAULTY
++	depends on !MD_CLUSTER
++	select XOR_BLOCKS
++	help
++	  Lime Technology unRAID driver.
++
+ source "drivers/md/bcache/Kconfig"
+ 
+ config BLK_DEV_DM_BUILTIN
+--- a/drivers/md/Makefile
++++ b/drivers/md/Makefile
+@@ -27,9 +27,13 @@
+ dm-verity-y	+= dm-verity-target.o
+ dm-zoned-y	+= dm-zoned-target.o dm-zoned-metadata.o dm-zoned-reclaim.o
+ 
++ifeq ($(CONFIG_MD_UNRAID),y)
++md-mod-y        += md_unraid.o unraid.o
++else
+ md-mod-y	+= md.o
+ md-mod-$(CONFIG_MD_BITMAP)	+= md-bitmap.o
+ md-mod-$(CONFIG_MD_LLBITMAP)	+= md-llbitmap.o
++endif
+ raid456-y	+= raid5.o raid5-cache.o raid5-ppl.o
+ linear-y       += md-linear.o
+ 
+@@ -46,8 +50,10 @@
+ obj-$(CONFIG_MD_CLUSTER)	+= md-cluster.o
+ obj-$(CONFIG_BCACHE)		+= bcache/
+ obj-$(CONFIG_BLK_DEV_MD)	+= md-mod.o
++ifneq ($(CONFIG_MD_UNRAID),y)
+ ifeq ($(CONFIG_BLK_DEV_MD),y)
+ obj-y				+= md-autodetect.o
++endif
+ endif
+ obj-$(CONFIG_BLK_DEV_DM)	+= dm-mod.o
+ obj-$(CONFIG_BLK_DEV_DM_BUILTIN) += dm-builtin.o
+--- a/drivers/nvme/host/pci.c
++++ b/drivers/nvme/host/pci.c
+@@ -3858,6 +3858,11 @@
+ 	{ PCI_VDEVICE(INTEL, 0x0953),	/* Intel 750/P3500/P3600/P3700 */
+ 		.driver_data = NVME_QUIRK_STRIPE_SIZE |
+ 				NVME_QUIRK_DEALLOCATE_ZEROES, },
++	{ PCI_VDEVICE(INTEL, 0x0984),	/* limetech per user request */
++		.driver_data = NVME_QUIRK_STRIPE_SIZE |
++				NVME_QUIRK_DEALLOCATE_ZEROES |
++				NVME_QUIRK_IGNORE_DEV_SUBNQN |
++				NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_VDEVICE(INTEL, 0x0a53),	/* Intel P3520 */
+ 		.driver_data = NVME_QUIRK_STRIPE_SIZE |
+ 				NVME_QUIRK_DEALLOCATE_ZEROES, },
+@@ -3880,6 +3885,9 @@
+ 				NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_VDEVICE(REDHAT, 0x0010),	/* Qemu emulated controller */
+ 		.driver_data = NVME_QUIRK_BOGUS_NID, },
++        { PCI_DEVICE(0x1179, 0x0119), /* limetech per user request */
++                .driver_data = NVME_QUIRK_IGNORE_DEV_SUBNQN |
++                                NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_DEVICE(0x1217, 0x8760), /* O2 Micro 64GB Steam Deck */
+ 		.driver_data = NVME_QUIRK_DMAPOOL_ALIGN_512, },
+ 	{ PCI_DEVICE(0x126f, 0x1001),	/* Silicon Motion generic */
+@@ -3913,6 +3921,8 @@
+ 				NVME_QUIRK_NO_DEEPEST_PS },
+ 	{ PCI_DEVICE(0x1987, 0x5012),	/* Phison E12 */
+ 		.driver_data = NVME_QUIRK_BOGUS_NID, },
++	{ PCI_DEVICE(0x1987, 0x5013),	/* limetech per user request */
++		.driver_data = NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_DEVICE(0x1987, 0x5016),	/* Phison E16 */
+ 		.driver_data = NVME_QUIRK_IGNORE_DEV_SUBNQN |
+ 				NVME_QUIRK_BOGUS_NID, },
+@@ -3925,6 +3935,8 @@
+ 				NVME_QUIRK_IGNORE_DEV_SUBNQN, },
+ 	{ PCI_DEVICE(0x1cc1, 0x33f8),   /* ADATA IM2P33F8ABR1 1 TB */
+ 		.driver_data = NVME_QUIRK_BOGUS_NID, },
++	{ PCI_DEVICE(0x1cc1, 0x622a),   /* limetech per user request */
++		.driver_data = NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_DEVICE(0x10ec, 0x5762),   /* ADATA SX6000LNP */
+ 		.driver_data = NVME_QUIRK_IGNORE_DEV_SUBNQN |
+ 				NVME_QUIRK_BOGUS_NID, },
+@@ -3932,7 +3944,8 @@
+ 		.driver_data = NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_DEVICE(0x1cc1, 0x8201),   /* ADATA SX8200PNP 512GB */
+ 		.driver_data = NVME_QUIRK_NO_DEEPEST_PS |
+-				NVME_QUIRK_IGNORE_DEV_SUBNQN, },
++				NVME_QUIRK_IGNORE_DEV_SUBNQN |
++				NVME_QUIRK_BOGUS_NID, }, /* limetech per user request */
+ 	 { PCI_DEVICE(0x1344, 0x5407), /* Micron Technology Inc NVMe SSD */
+ 		.driver_data = NVME_QUIRK_IGNORE_DEV_SUBNQN },
+ 	 { PCI_DEVICE(0x1344, 0x6001),   /* Micron Nitro NVMe */
+@@ -3996,8 +4009,11 @@
+ 		.driver_data = NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_DEVICE(0x1dbe, 0x5216),   /* Acer/INNOGRIT FA100/5216 NVMe SSD */
+ 		.driver_data = NVME_QUIRK_BOGUS_NID, },
++	{ PCI_DEVICE(0x1dbe, 0x5220),   /* limetech per user request */
++		.driver_data = NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_DEVICE(0x1dbe, 0x5236),   /* ADATA XPG GAMMIX S70 */
+-		.driver_data = NVME_QUIRK_BOGUS_NID, },
++		.driver_data = NVME_QUIRK_BOGUS_NID |
++			NVME_QUIRK_IGNORE_DEV_SUBNQN, }, /* limetech per user request */
+ 	{ PCI_DEVICE(0x1e49, 0x0021),   /* ZHITAI TiPro5000 NVMe SSD */
+ 		.driver_data = NVME_QUIRK_NO_DEEPEST_PS, },
+ 	{ PCI_DEVICE(0x1e49, 0x0041),   /* ZHITAI TiPro7000 NVMe SSD */
+@@ -4020,6 +4036,9 @@
+ 	{ PCI_DEVICE(0x1e4b, 0x1602), /* HS-SSD-FUTURE 2048G  */
+ 		.driver_data = NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_DEVICE(0x10ec, 0x5765), /* TEAMGROUP MP33 2TB SSD */
++                .driver_data = NVME_QUIRK_IGNORE_DEV_SUBNQN | /* limetech per user request */
++                                NVME_QUIRK_BOGUS_NID, },
++	{ PCI_DEVICE(0x1d97, 0x5236), /* limetech per user request */
+ 		.driver_data = NVME_QUIRK_BOGUS_NID, },
+ 	{ PCI_DEVICE(PCI_VENDOR_ID_AMAZON, 0x0061),
+ 		.driver_data = NVME_QUIRK_DMA_ADDRESS_BITS_48, },
+--- a/drivers/pci/quirks.c
++++ b/drivers/pci/quirks.c
+@@ -129,6 +129,107 @@
+ 	pci_info(dev, "retraining failed\n");
+ 	pcie_set_target_speed(dev, PCIE_LNKCTL2_TLS2SPEED(oldlnkctl2), true);
+ 	return ret;
++}
++
++static bool acs_on_downstream;
++static bool acs_on_multifunction;
++
++#define NUM_ACS_IDS 16
++struct acs_on_id {
++	unsigned short vendor;
++	unsigned short device;
++};
++static struct acs_on_id acs_on_ids[NUM_ACS_IDS];
++static u8 max_acs_id;
++
++static __init int pcie_acs_override_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++
++	while (*p) {
++		if (!strncmp(p, "downstream", 10))
++			acs_on_downstream = true;
++		if (!strncmp(p, "multifunction", 13))
++			acs_on_multifunction = true;
++		if (!strncmp(p, "id:", 3)) {
++			char opt[5];
++			int ret;
++			long val;
++
++			if (max_acs_id >= NUM_ACS_IDS - 1) {
++				pr_warn("Out of PCIe ACS override slots (%d)\n",
++					NUM_ACS_IDS);
++				goto next;
++			}
++
++			p += 3;
++			snprintf(opt, 5, "%s", p);
++			ret = kstrtol(opt, 16, &val);
++			if (ret) {
++				pr_warn("PCIe ACS ID parse error %d\n", ret);
++				goto next;
++			}
++			acs_on_ids[max_acs_id].vendor = val;
++
++			p += strcspn(p, ":");
++			if (*p != ':') {
++				pr_warn("PCIe ACS invalid ID\n");
++				goto next;
++			}
++
++			p++;
++			snprintf(opt, 5, "%s", p);
++			ret = kstrtol(opt, 16, &val);
++			if (ret) {
++				pr_warn("PCIe ACS ID parse error %d\n", ret);
++				goto next;
++			}
++			acs_on_ids[max_acs_id].device = val;
++			max_acs_id++;
++		}
++next:
++		p += strcspn(p, ",");
++		if (*p == ',')
++			p++;
++	}
++
++	if (acs_on_downstream || acs_on_multifunction || max_acs_id)
++		pr_warn("Warning: PCIe ACS overrides enabled; This may allow non-IOMMU protected peer-to-peer DMA\n");
++
++	return 0;
++}
++early_param("pcie_acs_override", pcie_acs_override_setup);
++
++static int pcie_acs_overrides(struct pci_dev *dev, u16 acs_flags)
++{
++	int i;
++
++	/* Never override ACS for legacy devices or devices with ACS caps */
++	if (!pci_is_pcie(dev) ||
++	    pci_find_ext_capability(dev, PCI_EXT_CAP_ID_ACS))
++		return -ENOTTY;
++
++	for (i = 0; i < max_acs_id; i++)
++		if (acs_on_ids[i].vendor == dev->vendor &&
++		    acs_on_ids[i].device == dev->device)
++			return 1;
++
++	switch (pci_pcie_type(dev)) {
++	case PCI_EXP_TYPE_DOWNSTREAM:
++	case PCI_EXP_TYPE_ROOT_PORT:
++		if (acs_on_downstream)
++			return 1;
++		break;
++	case PCI_EXP_TYPE_ENDPOINT:
++	case PCI_EXP_TYPE_UPSTREAM:
++	case PCI_EXP_TYPE_LEG_END:
++	case PCI_EXP_TYPE_RC_END:
++		if (acs_on_multifunction && dev->multifunction)
++			return 1;
++	}
++
++	return -ENOTTY;
+ }
+ 
+ static ktime_t fixup_debug_start(struct pci_dev *dev,
+@@ -3833,6 +3934,13 @@
+  * https://forum.proxmox.com/threads/problems-with-pcie-passthrough-with-two-identical-devices.149003/
+  */
+ DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_ASMEDIA, 0x1164, quirk_no_bus_reset);
++
++/*
++ * Yuan Yuan Enterprises PCI capture cards based on the Mozart 395S
++ * completely break on bus reset.
++ */
++DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_YYE, PCI_DEVICE_ID_YYE_MOZART_395S,
++			 quirk_no_bus_reset);
+ 
+ static void quirk_no_pm_reset(struct pci_dev *dev)
+ {
+@@ -5242,6 +5350,8 @@
+ 	{ PCI_VENDOR_ID_ZHAOXIN, PCI_ANY_ID, pci_quirk_zhaoxin_pcie_ports_acs },
+ 	/* Wangxun nics */
+ 	{ PCI_VENDOR_ID_WANGXUN, PCI_ANY_ID, pci_quirk_wangxun_nic_acs },
++	/* ACS override */
++	{ PCI_ANY_ID, PCI_ANY_ID, pcie_acs_overrides },
+ 	{ 0 }
+ };
+ 
+--- a/drivers/scsi/mvsas/mv_init.c
++++ b/drivers/scsi/mvsas/mv_init.c
+@@ -636,6 +636,7 @@
+ 	{ PCI_VDEVICE(TTI, 0x2740), chip_9480 },
+ 	{ PCI_VDEVICE(TTI, 0x2744), chip_9480 },
+ 	{ PCI_VDEVICE(TTI, 0x2760), chip_9480 },
++	{ PCI_VDEVICE(TTI, 0x2782), chip_9480 },
+ 	{
+ 		.vendor		= PCI_VENDOR_ID_MARVELL_EXT,
+ 		.device		= 0x9480,
+--- a/drivers/thunderbolt/nhi.c
++++ b/drivers/thunderbolt/nhi.c
+@@ -47,9 +47,10 @@
+ #define QUIRK_AUTO_CLEAR_INT	BIT(0)
+ #define QUIRK_E2E		BIT(1)
+ 
+-static bool host_reset = true;
++/* limetech - lets default this to false */
++static bool host_reset = false;
+ module_param(host_reset, bool, 0444);
+-MODULE_PARM_DESC(host_reset, "reset USB4 host router (default: true)");
++MODULE_PARM_DESC(host_reset, "reset USB4 host router (default: false)");
+ 
+ static int ring_interrupt_index(const struct tb_ring *ring)
+ {
+--- a/drivers/usb/storage/uas-detect.h
++++ b/drivers/usb/storage/uas-detect.h
+@@ -114,7 +114,7 @@
+ 
+ 	/* All Seagate disk enclosures have broken ATA pass-through support */
+ 	if (le16_to_cpu(udev->descriptor.idVendor) == 0x0bc2)
+-		flags |= US_FL_NO_ATA_1X;
++		flags |= (US_FL_NO_ATA_1X | US_FL_IGNORE_UAS); /* limetech - bind none of them to uas driver */
+ 
+ 	/*
+ 	 * RTL9210-based enclosure from HIKSEMI, MD202 reportedly have issues
+--- a/include/linux/pci_ids.h
++++ b/include/linux/pci_ids.h
+@@ -1811,6 +1811,10 @@
+ 
+ /* formerly Platform Tech */
+ #define PCI_DEVICE_ID_ESS_ESS0100	0x0100
++
++/* Yuan Yuan Enterprise Co. Ltd (e.g. Elgato HD60 Pro capture cards) */
++#define PCI_VENDOR_ID_YYE		0x12ab
++#define PCI_DEVICE_ID_YYE_MOZART_395S	0x0380	/* Elgato HD60 Pro */
+ 
+ #define PCI_VENDOR_ID_ALTEON		0x12ae
+ 
+--- a/lib/raid6/algos.c
++++ b/lib/raid6/algos.c
+@@ -22,6 +22,12 @@
+ 
+ struct raid6_calls raid6_call;
+ EXPORT_SYMBOL_GPL(raid6_call);
++
++void (*raid6_gen_syndrome)(int, size_t, void **);
++EXPORT_SYMBOL_GPL(raid6_gen_syndrome);
++
++void (*raid6_xor_syndrome)(int, int, int, size_t, void **);
++EXPORT_SYMBOL_GPL(raid6_xor_syndrome);
+ 
+ const struct raid6_calls * const raid6_algos[] = {
+ #if defined(__i386__) && !defined(__arch_um__)
+@@ -235,6 +241,63 @@
+ 	return best;
+ }
+ 
++static inline const struct raid6_calls *raid6_choose_xor(
++	void *(*const dptrs)[RAID6_TEST_DISKS], const int disks)
++{
++	unsigned long perf, bestxorperf, j0, j1;
++	int start = (disks>>1)-1, stop = disks-3;	/* work on the second half of the disks */
++	const struct raid6_calls *const *algo;
++	const struct raid6_calls *best;
++
++	for (bestxorperf = 0, best = NULL, algo = raid6_algos; *algo; algo++) {
++		if (!best || (*algo)->priority >= best->priority) {
++			if ((*algo)->valid && !(*algo)->valid())
++				continue;
++
++			if (!(*algo)->xor_syndrome)
++				continue;
++
++			if (!IS_ENABLED(CONFIG_RAID6_PQ_BENCHMARK)) {
++				best = *algo;
++				break;
++			}
++
++			perf = 0;
++
++			preempt_disable();
++			j0 = jiffies;
++			while ((j1 = jiffies) == j0)
++				cpu_relax();
++			while (time_before(jiffies,
++					    j1 + (1<<RAID6_TIME_JIFFIES_LG2))) {
++				(*algo)->xor_syndrome(disks, start, stop, PAGE_SIZE, *dptrs);
++				perf++;
++			}
++			preempt_enable();
++
++			if (perf > bestxorperf) {
++				bestxorperf = perf;
++				best = *algo;
++			}
++			pr_info("raid6: %-8s xor() %5ld MB/s\n", (*algo)->name,
++				(perf * HZ * (disks-2)) >>
++				(20 - PAGE_SHIFT + RAID6_TIME_JIFFIES_LG2));
++		}
++	}
++
++	if (!best) {
++		pr_err("raid6: Yikes! No algorithm found!\n");
++		goto out;
++	}
++
++	pr_info("raid6: using algorithm %s xor() %ld MB/s\n",
++		best->name,
++		(bestxorperf * HZ * (disks - 2)) >>
++		(20 - PAGE_SHIFT + RAID6_TIME_JIFFIES_LG2));
++
++out:
++	return best;
++}
+ 
+ /* Try to pick the best algorithm */
+ /* This code uses the gfmul table as convenient data set to abuse */
+@@ -271,6 +334,11 @@
+ 
+ 	/* select raid gen_syndrome function */
+ 	gen_best = raid6_choose_gen(&dptrs, disks);
++	raid6_gen_syndrome = gen_best->gen_syndrome;
++	if (!gen_best->xor_syndrome) {
++		gen_best = raid6_choose_xor(&dptrs, disks);
++	}
++	raid6_xor_syndrome = gen_best->xor_syndrome;
+ 
+ 	/* select raid recover functions */
+ 	rec_best = raid6_choose_recov();

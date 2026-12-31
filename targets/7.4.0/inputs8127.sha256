@@ -1,0 +1,10 @@
+3c2f44ef6acc021a7ad444d9a2e6ec1ef488ff09368793d0004a6080f69d621e  linux-6.18.60.tar.xz
+8be2612d9b30e9a00c33e44c71e1bf07703a0b34051be6fa6cccfaea5532b78e  r8127-11.017.02.tar.bz2
+8ab2c8e43c879ed378e66e6f2f119843b9a5558504466d15974e23c26f644f75  unraid-6.18.60-context-audit.patch
+6b34ff708111053be5badeb9157e8c856f6586690bbeb169fc0aa35e49c294fc  release-source/src/linux-6.18.60-Unraid/config
+415c218f59be666e396657d81adc973e48e6980b567ebe1661bd7de71010f7ad  release-source/src/linux-6.18.60-Unraid/System.map
+cf4fdfa941cf528c52c6ae64b442c1496e18a940293dfe297d973a384a7cd319  release-source/src/linux-6.18.60-Unraid/drivers/md/md_unraid.c
+a1c7b3edc4716a748e834fc9b3b43df57abb6ec843afcce41ea7dd3110f9d2f1  release-source/src/linux-6.18.60-Unraid/drivers/md/md_unraid.h
+4c419ac297f3f836750523262a30e3ae6ec6eaa6710576b072457f5f462f7140  release-source/src/linux-6.18.60-Unraid/drivers/md/unraid.c
+2cd131f66700f2e6abd31f4458438bfe8d9cad70f32aa246eb76eccb56ac6bf0  bzimage
+7fd1c43a6ee7b3b408b2c96388b7e50eec325acdf50d7348ba65646afbb433d1  r8169.ko

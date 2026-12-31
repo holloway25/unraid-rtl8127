@@ -1,8 +1,99 @@
-# unraid-rtl8127
-Planned Unraid 7.4 plugin for Realtek RTL8127ATF 10 GbE SFP+ adapters, with kernel-specific drivers and offline rollback support. Early development. No installable release yet.
+# RTL8127 for Unraid 7.4
+
+**Bench preview · 2026.12.31b**
+
+This source tree contains build tools and tests. No public installer or update catalog has been released. Read the [review and release checklist](REVIEW.md) before any hardware trial.
+
+One local plugin file includes four kernel-specific Realtek drivers. Installation stages them and leaves the running network alone. Physical RTL8127ATF hardware, initial binding, reloading during Unraid network setup and 10 GbE operation remain untested. Use a spare machine with independent console access.
+
+| Unraid | x86-64 kernel | Realtek driver | Compressed module |
+| --- | --- | --- | ---: |
+| 7.4.0 | 6.18.60-Unraid | 11.017.02-NAPI-DASH | 70,832 bytes |
+| 7.4.1 | 6.18.64-Unraid | 11.017.02-NAPI-DASH | 70,860 bytes |
+| 7.4.2-rc.1 | 6.18.68-Unraid | 11.017.02-NAPI-DASH | 70,920 bytes |
+| 7.4.2-rc.2 | 6.18.71-Unraid | 11.017.02-NAPI-DASH | 70,828 bytes |
+
+## RTL8127ATF SFP+ focus
+
+The target adapter is the RTL8127ATF SFP+. Realtek's shared r8127 module also supports copper adapters. The PCI ID alone does not identify the port type. The [driver checks fibre mode](https://github.com/openwrt/rtl8127/blob/11.017.02/r8127_fiber.c#L569-L583) during device setup. The package tests check for fibre detection, SFP presence, module EEPROM access and 10G capability code in every embedded module. A bench trial still needs to confirm the actual SFP+ port, transceiver or DAC, 10 Gb/s negotiation and link recovery.
+
+### PCIe and network status
+
+**Settings → RTL8127 Driver** displays the negotiated PCIe generation, lane count and per-lane transfer rate for each detected 10ec:8127 adapter, even before enabling the loader. The second reading is the maximum advertised by that card. The plugin reads the [Linux PCI device attributes](https://github.com/torvalds/linux/blob/master/drivers/pci/pci-sysfs.c) without changing them.
+
+For example, a current link of **Gen 3 x1** with a **Gen 4 x1** card maximum prompts a slot and lane check. The slot, BIOS settings and upstream devices can constrain the link. Missing readings are identified as unavailable or unknown. The Ethernet line shows carrier and negotiated speed separately. A 10,000 Mb/s link does not measure sustained throughput.
+
+## Finding new kernels
+
+The watcher checks the [public release index](https://releases.unraid.net/json?includePublic=1), the [Next updater](https://releases.unraid.net/os?branch=next) and the [USB Creator list](https://releases.unraid.net/usb-creator). It considers 7.4 stable releases, betas and RCs. These queries need no server identity or licence. RCs may appear in the index without a usable download link.
+
+The Next updater supplied the current RC checksum. USB Creator also listed the superseded RC. A USB Creator link contains an identifier that differs from the archive checksum. The builder measures the downloaded ZIP and looks up its SHA-256 with Unraid. The returned record must be public and published, with the same version, location, filename, byte size and digest. Verification precedes extraction. A release without a public download stays pending.
+
+The builder reads the kernel release and build ID directly from the verified boot image. It reuses an existing module when the entire image matches. For a new image it checks the kernel source signature, Unraid patches, config, stock module and toolchain, then builds the driver twice. Changed patch inputs, a different kernel series from 6.18.x, unsupported build settings or new Realtek sources require review. In this run the two RCs shared one reviewed change in Unraid's storage code.
+
+Starting with only 7.4.0 and 7.4.1 registered, the live check selected both RCs. After staging both, the same check returned no further builds. The release numbers and kernel versions in the target files record results. Future versions do not need to be added to the watcher in advance.
+
+Beta coverage was tested with simulated Next and USB Creator entries. The live feeds supplied no 7.4 beta archive during this check. This preview contains no historical beta drivers.
+
+## Local bench trial
+
+1. Verify the checksum and copy `dist/unraid-rtl8127.plg` to `/tmp/unraid-rtl8127.plg` on an isolated test machine. Keep a separate management adapter and a working copy of the boot configuration.
+2. Run `plugin install /tmp/unraid-rtl8127.plg` from the test machine's local console. In **Settings → RTL8127 Driver**, check the pending image and the selected PCI device. A missing remote catalog is expected until publication. All four included packages work offline.
+3. The early loader starts disabled. Confirm the device address and recovery console before enabling it. This preview requires exactly one matching Realtek card. It refuses an already bound or reserved device and never unbinds another driver. Multiple matching devices are unsupported.
+4. Reboot the bench machine manually. Check `lspci -nnk`, `ethtool -i <interface>`, link speed, VLANs and management access. Verify the expected interface after the second udev pass. Exercise reconnect, cold boot and sustained traffic. Only then confirm the working link. Confirmation requires the selected interface to have carrier, the expected driver binding, a matching running kernel and a verified local package. Downloads never confirm a trial.
+5. After staging a normal OS update, reload status. It rechecks the actual next image and previous image. A missing package means postpone the reboot. The status is advisory. Test deferral, offline upgrade and rollback in both directions before wider use.
+
+**Recovery** — Boot Unraid Safe Mode from the console to skip the loader. Alternatively remove only `/boot/config/plugins/unraid-rtl8127/slot` from the boot storage while offline. Disabling or removing the plugin leaves the running driver alone. Removal clears the plugin's own rule, schedule and settings page and retains its inactive driver cache. Use the stock rollback process if the OS itself must be rolled back.
+
+## Update behaviour
+
+The install/update hook and local checks at 00:17, 06:17, 12:17 and 18:17 use a fixed HTTPS catalog URL. Each signed record includes its compressed package. It is checked against the embedded public key, compressed and raw SHA-256, architecture, driver name, version, PCI alias, dependencies and kernel version string. Files are committed by same-directory rename and retained per image and revision. If storage drops below the reserve, staging stops.
+
+Boot runs offline. The udev rule checks the configured PCI address, exact boot image, running kernel version and GNU build ID. It prepares a RAM copy for the stock reloader and uses a per-device override. Selection is by image and revision. After a known working revision has been confirmed, an unconfirmed replacement falls back to the confirmed revision at the following boot. After checking recovery access, use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact. Until the first confirmation for a new image there is no earlier working revision for that image.
+
+The plugin code has a separate opt-in signed update check. Native plugin-manager checks use Unraid's normal trust model. The plugin never applies OS updates or initiates a reboot. The local preview uses a bench signing key. A production release needs its own protected signing key and a separately authorised first install.
+
+## Build and verification
+
+Use a case-sensitive x86-64 Linux workspace with the dependencies in [the workflow](.github/workflows/verify.yml). The target files pin each OS archive, boot image, Linux tree, reviewed kernel patch, stock configuration, toolchain and module digest. [OpenWrt's mirror](https://github.com/openwrt/rtl8127/releases/tag/11.017.02) supplies the original-format source archive. A separate comparison to a direct Realtek download and a distribution review remain outstanding.
+
+```sh
+set -e
+BENCH_KEY=$(mktemp)
+trap 'rm -f "$BENCH_KEY"' EXIT
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$BENCH_KEY"
+python3 tests/discovery.py
+python3 tools/watch.py
+for target in targets/*; do python3 tools/prepare.py "$(basename "$target")"; done
+python3 tools/discover.py --stage
+python3 tools/package.py --key "$BENCH_KEY" --version 2026.12.31b
+python3 tests/run.py --images build --key "$BENCH_KEY"
+```
+
+Use an RSA test key outside the checkout. The workflow generates a disposable one. The kernel overlay has audited context adjustments for the pinned releases. The build derives a built-in-only export table from each shipped kernel, verifies it against System.map, runs standard modpost and checks both module builds. This method requires module versioning to be disabled and every imported symbol to be built in. Changes to those conditions require a new build review.
+
+The optional `--lean` flag on `prepare.py` discards bulky build inputs after each build. Omit it for plugin manager integration tests. Running `discover.py` alone writes an unsigned local proposal. Adding `--stage` also writes new target pins and module files in the working copy. It leaves existing modules in place. If a new release uses a known image, its additional version is stored separately in `aliases.json` so the signed package stays identical.
+
+The integration tests require Bubblewrap with unprivileged user namespaces. Put an earlier two-image plugin signed with the same test key at `build/previous/unraid-rtl8127.plg` or run `python3 tests/previous.py --key "$BENCH_KEY"` to generate a test fixture. Use full input directories containing bzimage, bzroot and bzmodules for each target. Run `prepare.py` again for newly discovered targets if needed.
+
+```sh
+for target in targets/*; do
+    for mode in catalog native signed; do
+        bash tests/integration.sh "$(basename "$target")" "$mode"
+    done
+done
+```
+
+These tests run the shipped userspace and plugin manager inside isolated filesystems with local download fixtures. The catalog test checks that the old plugin adds both RC packages, preserves both stable packages, leaves its own plugin file unchanged and writes no duplicate packages on the second refresh. The other modes test native and signed plugin upgrades, offline reinstalls and the PCIe status page with simulated devices. The separate boot tests simulate the hardware and use the actual boot images and kernel notes. None of the tests load a driver.
+
+## Publication status
+
+The GitHub Actions workflow is configured for six-hour checks once merged on the default branch. Upstream driver checks run separately so a new vendor release can be flagged while a compatible pinned driver builds for new kernels. A new public release triggers a trial build, packaging with a disposable key and simulated boot tests. Pushes and manual runs also check existing builds. The workflow has read-only repository access and only uploads build evidence. Its working copy is temporary. Until new pins are saved to the repository, the next scheduled run can repeat the build.
+
+The workflow and updates are unpublished. A release maintainer must separately approve the target changes and sign the production plugin and catalog. The expected publication paths are `catalog.json` and `unraid-rtl8127.plg` on the default branch. Production signing keys must stay outside the checkout and build job. The bench key is excluded from the bundle.
 
 ## Licence
 
 This project's original work, including the plugin and build scripts, is licensed under the [GNU General Public License, version 2 only](LICENSE) (`GPL-2.0-only`).
 
-The Realtek driver and other third-party components retain their own licences and copyright notices.
+The Realtek driver and other third-party components retain their own licences and copyright notices. The build uses [Linux stable sources](https://www.kernel.org/). The context-adjusted kernel patch in `tools/unraid-context.patch` is derived from the Unraid kernel patches shipped in bzmodules and the corresponding Linux tree. The original input hashes are listed in `tools/unraid-layout.sha256`. The public key in `tools/linux-stable.gpg` verifies the upstream Linux release signature. The repository excludes OS images, Realtek source archives, compiled drivers, generated installers and private signing keys.

@@ -1,0 +1,115 @@
+"""Resolve public 7.4 releases through the Unraid OS updater and USB Creator."""
+import re
+import subprocess
+import warnings
+from urllib.parse import urlsplit
+from prepare import FEED, curl, get, sha
+from kernel import check
+
+BASE_URL = 'https://releases.unraid.net'
+NEXT = BASE_URL+'/os?branch=next'
+USB = BASE_URL+'/usb-creator'
+OS = re.compile(r'7\.4\.\d{1,4}(?:-(?:rc|beta)\.?\d{1,4})?')
+SHA = re.compile('[0-9a-f]{64}')
+
+def filename(version):
+    check(OS.fullmatch(version), 'Invalid release name')
+    return f'unRAIDServer-{version}-x86_64.zip'
+
+def location(version,url):
+    parsed=urlsplit(url)
+    channel='next' if '-' in version else 'stable'
+    parts=parsed.path.split('/')
+    check(parsed.scheme=='https' and parsed.netloc=='releases.unraid.net' and not parsed.fragment and
+          len(parts)==6 and parts[:4]==['','dl',channel,version] and SHA.fullmatch(parts[4])
+          and parts[5]==filename(version),'Unexpected download location for '+version)
+    # The hex component of the URL is an identifier, not the ZIP checksum.
+    return parsed.path
+
+def lookup(version,digest,fetch=get):
+    check(isinstance(digest,str) and SHA.fullmatch(digest),'Missing release digest')
+    row=fetch(BASE_URL+'/sha256/'+digest)
+    check(row.get('public') is True and row.get('published') is True and
+          row.get('version')==version and row.get('sha256')==digest and
+          row.get('basefile')==filename(version) and row.get('downloadable') is not False,
+          'Unconfirmed or unpublished archive for '+version)
+    location(version,row['url'])
+    size_bytes(row)
+    return row
+
+def size_bytes(row):
+    raw=str(row.get('size',''))
+    check(re.fullmatch('[0-9]{1,10}',raw) and 0<int(raw)<3*1024**3,'Invalid archive size')
+    return int(raw)
+
+def usb_rows(entries):
+    for e in entries:
+        yield e
+        yield from usb_rows(e.get('subitems',[]))
+
+def available(fetch=get):
+    def channel(url,default):
+        try:
+            return fetch(url)
+        except (OSError,subprocess.CalledProcessError):
+            # Only tolerate transport failures. Conflicting metadata still stops the build.
+            warnings.warn('Unavailable release channel '+url+' (retry on next scan)')
+            return default
+    rows={}
+    for entry in channel(FEED,[]):
+        version=entry.get('version','')
+        if not OS.fullmatch(version): continue
+        check(version not in rows, 'Duplicate release in public list')
+        rows[version]=entry.copy()
+    latest=channel(NEXT,{})
+    v=latest.get('version','')
+    if OS.fullmatch(v) and '-' in v and latest.get('isEligible') is True:
+        r=lookup(v,latest['sha256'],fetch)
+        previous=rows.get(v,{})
+        check(previous.get('sha256') in (None,r['sha256']) and previous.get('public') is not False
+              and previous.get('published') is not False,'Updater and feed disagree')
+        if previous.get('url'):
+            check(location(v,previous['url'])==location(v,r['url']),'Updater location differs from feed')
+        rows[v]=dict(r,origin='Next')
+    for item in usb_rows(channel(USB,{'os_list':[]})['os_list']):
+        v=item.get('name','').removeprefix('Unraid ')
+        if not OS.fullmatch(v): continue
+        url=item['url']
+        path=location(v,url)
+        size=item['image_download_size']
+        check(type(size) is int and 0<size<3*1024**3,'Invalid archive size')
+        previous=rows.get(v,{})
+        if previous.get('url'):
+            check(location(v,previous['url'])==path and int(previous.get('size') or size)==size,
+                  'Conflicting USB Creator metadata')
+        if previous.get('public') is False or previous.get('published') is False:
+            continue
+        if not previous.get('url') or not previous.get('sha256') or not previous.get('size'):
+            rows[v]=dict(previous,version=v,url=url,size=size,origin='USB Creator',
+                         downloadable=True,needs_lookup=True)
+    check(rows,'No 7.4 releases returned')
+    return list(rows.values())
+
+def confirm(row,path,fetch=get):
+    v=row['version']
+    check(path.stat().st_size==size_bytes(row),'Incomplete download for '+v)
+    actual=sha(path)
+    check(row.get('sha256') in (None,actual),'Archive checksum mismatch for '+v)
+    official=lookup(v,actual,fetch)
+    check(location(v,row['url'])==location(v,official['url']) and
+          int(official['size'])==path.stat().st_size,'Archive does not match published download')
+    return actual
+
+def obtain(row,path,fetch=get):
+    location(row['version'],row['url'])
+    limit=size_bytes(row)
+    if not path.exists():
+        tmp=path.with_suffix('.zip.part')
+        try:
+            subprocess.run(curl(row['url'])+['--max-filesize',str(limit),'-o',tmp],check=True)
+            digest=confirm(row,tmp,fetch)
+            tmp.replace(path)
+            return digest
+        finally:
+            tmp.unlink(missing_ok=True)
+    return confirm(row,path,fetch)

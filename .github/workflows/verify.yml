@@ -1,0 +1,78 @@
+name: RTL8127 checks
+on:
+  workflow_dispatch:
+  push:
+    paths: ['src/**', 'tools/**', 'targets/**', 'tests/**', '.github/workflows/verify.yml']
+  schedule:
+    - cron: '43 */6 * * *'
+permissions:
+  contents: read
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test release discovery
+        run: python3 tests/discovery.py
+      - name: Check Unraid releases
+        id: check
+        shell: bash
+        run: python3 tools/watch.py --component kernel | tee -a "$GITHUB_STEP_SUMMARY"
+  driver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check upstream driver separately from the pinned kernel builds
+        shell: bash
+        run: python3 tools/watch.py --component driver | tee -a "$GITHUB_STEP_SUMMARY"
+  build:
+    needs: watch
+    if: github.event_name != 'schedule' || needs.watch.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build and test tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates git curl python3 build-essential bc flex bison libelf-dev libssl-dev libdw-dev libdebuginfod1t64 zstd xz-utils bzip2 openssl kmod php-cli cpio squashfs-tools patch pkg-config libmpc3 libisl23 gpgv
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify new public releases and build new images
+        if: needs.watch.outputs.build == 'true'
+        run: python3 tools/discover.py --stage
+      - name: Reproduce remaining pinned modules and run isolated tests
+        run: |
+          set -euo pipefail
+          for target in targets/*; do
+            os=$(basename "$target")
+            if [[ ! -f dist/$os.ko.xz ]]; then python3 tools/prepare.py "$os" --lean; fi
+          done
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$key"
+          python3 tools/package.py --key "$key" --version "$(date -u +%Y.%m.%d)"
+          python3 tests/run.py --images build --key "$key" | tee dist/tests.log
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: build-evidence
+          path: |
+            build/*/build.log
+            build/*/imports8127.tsv
+            targets/*/*.json
+            targets/*/inputs8127.sha256
+            dist/tests.log
+          if-no-files-found: warn

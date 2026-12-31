@@ -1,0 +1,14 @@
+{
+  "releases": {
+    "7.4.1": "3372cf69676d28c31e9e92e2d6f9ebfe51b8fdabfe23d965a059a090a516c3b7"
+  },
+  "image": "b633c2d3e5ab3d7c0845757e5dbc69c617404e80246196d6eeeb057786a8ee29",
+  "kernel": "6.18.64-Unraid",
+  "driver": "11.017.02",
+  "build_id": "8c82f589470fb62e396999864ff906ac7df608b2",
+  "revision": 1,
+  "sha256": "f71dabfb0954ab88f2cec274fca42c8ec80d805c43dc71a72a1d94a5be65eba9",
+  "source_sha256": "8be2612d9b30e9a00c33e44c71e1bf07703a0b34051be6fa6cccfaea5532b78e",
+  "arch": "x86_64",
+  "vermagic": "6.18.64-Unraid SMP preempt mod_unload"
+}

@@ -1,0 +1,37 @@
+# Release review for 2026.12.31b
+
+**Status — Ready for source review. Hardware validation and production distribution remain open.**
+
+## Local checks
+
+| Area | Result |
+| --- | --- |
+| Rebuilds | All four pinned modules matched their recorded SHA-256. Each target compiled twice with identical results. The build checked 177 imported symbols per image. |
+| Discovery | 12 offline checks covered simulated betas, a missing channel, a changed digest, duplicate aliases and interrupted downloads. The live scan covered 7.4.0, 7.4.1 and both 7.4.2 RCs. |
+| Package and simulated boot | 75 checks covered signatures, SFP+ code, PCIe readings, wrong image or build ID, low storage, rejected probes, deferral, trial confirmation and rollback. The udev rule also passed syntax verification. |
+| Plugin manager | All 12 combinations of four stock Unraid userspaces and three update paths passed in isolated filesystems. Network downloads and device readings were simulated. Native and signed upgrades included an offline reinstall. |
+| Workflow | The workflow passed actionlint and the shell scripts passed ShellCheck locally. No hosted GitHub run or public update was performed. |
+
+## Behaviour that matters during a trial
+
+- Check the exact PCI address before enabling the early loader. The shared driver also supports copper. A PCI ID alone cannot establish an ATF fibre port.
+- If binding returns without one network interface, the plugin records a failure and withholds the active marker. It leaves the live binding alone.
+- Verify the PCIe generation and width, Ethernet carrier, speed and management path before confirming. A successful download through a second NIC cannot confirm a replacement.
+- Retain an independent management NIC and console. Test cold boot, the second udev pass, link loss and recovery, cable reinsertion, 10 Gb/s negotiation under load, VLANs, Safe Mode and offline rollback on a spare machine.
+- Check stock driver ownership and device overrides. The loader refuses an occupied device and multiple matching NICs. It never globally blacklists r8169.
+- A signed record with a bad payload or conflicting revision blocks the batch before any writes. A storage failure during a later write can leave a partial set of individually verified additions. Existing valid revisions remain available. Restore free space, refresh and check the exact boot image again.
+
+## Remaining driver risks
+
+The reviewed Realtek 11.017.02 source is unchanged. The [SFP EEPROM read](https://github.com/openwrt/rtl8127/blob/7dc1fa8bd105beee812278dfaf96584c584f3f5c/r8127_fiber.c#L176-L218) can return the same byte on timeout as a valid extended-rate marker. The [reconnect check](https://github.com/openwrt/rtl8127/blob/7dc1fa8bd105beee812278dfaf96584c584f3f5c/r8127_n.c#L15283-L15315) can then select an unexpected speed. The status page flags links below 10 Gb/s. It cannot prove the cause or repair transceiver communication.
+
+The [probe allocation path](https://github.com/openwrt/rtl8127/blob/7dc1fa8bd105beee812278dfaf96584c584f3f5c/r8127_n.c#L15825-L15868) can reach [cleanup](https://github.com/openwrt/rtl8127/blob/7dc1fa8bd105beee812278dfaf96584c584f3f5c/r8127_n.c#L16021-L16047) with a zero return value. The plugin checks interface creation independently. Hardware behaviour under allocation failure remains untested. Any vendor change needs its own source review, build revision and regression tests.
+
+## Before publishing an installer
+
+1. Verify a clean hosted build and the target pins. Review toolchain, patch or driver changes explicitly. Preserve every previously supported image and revision.
+2. Check the mirrored source against a direct Realtek archive and complete the third-party redistribution and corresponding-source review.
+3. Complete the hardware checks above. Resolve any observed boot, SFP+ and recovery failures.
+4. Use a protected production signing key outside the build job. Keep test keys separate. A production installer requires a trusted first install. A new driver for an existing boot image requires an increased record revision.
+5. Verify the signed plugin and catalog together before publishing. Test the published pair from a separate bench system. Native plugin-manager updates use the normal Unraid trust path. The opt-in signed update path checks the downloaded plugin against the signed digest.
+6. Keep release publication separate from the read-only build workflow. The scheduled job cannot commit new pins, publish downloads, change a running server or reboot it.

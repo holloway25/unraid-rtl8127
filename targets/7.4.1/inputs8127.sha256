@@ -1,0 +1,10 @@
+020d45510c539972e6f14c5c71566878d3b7ef56fb082b3e09134f2ebaade562  linux-6.18.64.tar.xz
+8be2612d9b30e9a00c33e44c71e1bf07703a0b34051be6fa6cccfaea5532b78e  r8127-11.017.02.tar.bz2
+8ab2c8e43c879ed378e66e6f2f119843b9a5558504466d15974e23c26f644f75  unraid-6.18.64-context-audit.patch
+b7f1104acbce543a2335ded1dede9d54a8227eb9c4a3e1f928251e16746ee288  release-source/src/linux-6.18.64-Unraid/config
+cf4fdfa941cf528c52c6ae64b442c1496e18a940293dfe297d973a384a7cd319  release-source/src/linux-6.18.64-Unraid/drivers/md/md_unraid.c
+a1c7b3edc4716a748e834fc9b3b43df57abb6ec843afcce41ea7dd3110f9d2f1  release-source/src/linux-6.18.64-Unraid/drivers/md/md_unraid.h
+4c419ac297f3f836750523262a30e3ae6ec6eaa6710576b072457f5f462f7140  release-source/src/linux-6.18.64-Unraid/drivers/md/unraid.c
+b633c2d3e5ab3d7c0845757e5dbc69c617404e80246196d6eeeb057786a8ee29  bzimage
+24346c728d327ce3ef23686a993183977484edecacac9149f07b5823846295ea  r8169.ko
+982e0cb3b637e11a9c2d9f388fd47ae17d91e22c26276719f09064daf7fe52a4  release-source/src/linux-6.18.64-Unraid/System.map

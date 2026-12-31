@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.plg text eol=lf
+*.gpg binary
+# Preserve the unified diff context prefixes and the exact pinned patch bytes.
+*.patch -text -whitespace
