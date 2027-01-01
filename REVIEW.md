@@ -1,4 +1,18 @@
-# Release review for 2027.01.01f
+# Release review for 2027.01.01g
+
+All five findings were reproduced against the 2027.01.01f source in isolation. All four Standard and four Experimental driver records are unchanged. Standard remains the default.
+
+| Finding | Fix and regression coverage |
+| --- | --- |
+| P3-01 | A surviving link confirmation restricts boot to an exact signed Standard fallback for the same adapter and image when history is missing. Two boots and catalog refreshes selected the working revision. Reconfirmation rebuilt history while retaining the trial barrier. A different module hash, a missing fallback or a running unconfirmed replacement could not bypass it. |
+| P3-02 | Staging and cancellation check boot storage. The tests detach the boot tree, detach the plugin directory and interrupt storage during a download. A separate mount test rejected a writable unmounted tree containing a kernel and driver. Both activation modes retained their warnings until recovery. |
+| P4-01 | Online and offline repairs clear matching stale instructions while retaining the original boot failure, timestamp and unrelated diagnostics. |
+| P4-02 | Low runtime space and simulated decompression or module inspection failures reported the actual error. The same unchanged package worked once resources were restored. Missing or corrupt confirmed packages still identify the required historical record. |
+| P5-01 | Omitted and null sizes leave incomplete releases waiting. Other releases proceed. Invalid sizes, conflicts and failing final archive verification still stop processing. |
+
+Local verification covered 321 combined package and simulated boot checks, 157 Standard-only checks, 23 discovery tests and six negative release tests. Isolated native upgrade, signed upgrade and catalog refresh tests cover all four supported images. Physical RTL8127ATF SFP+ and VLAN testing remain pending. See [recovery guidance](README.md#missing-recovery-history) for the limits when multiple records are lost.
+
+## Release review for 2027.01.01f
 
 All five findings were reproduced against 2027.01.01e in isolation. The four Standard and four Experimental driver records are unchanged. Standard remains the default.
 

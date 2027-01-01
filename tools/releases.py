@@ -26,7 +26,7 @@ def location(version,url):
     # The hex component of the URL is an identifier, not the ZIP checksum.
     return parsed.path
 
-def lookup(version,digest,fetch=get):
+def lookup(version,digest,fetch=get,*,discovery=False):
     check(isinstance(digest,str) and SHA.fullmatch(digest),'Missing release digest')
     row=fetch(BASE_URL+'/sha256/'+digest)
     check(row.get('public') is True and row.get('published') is True and
@@ -34,7 +34,8 @@ def lookup(version,digest,fetch=get):
           row.get('basefile')==filename(version) and row.get('downloadable') is not False,
           'Unconfirmed or unpublished archive for '+version)
     location(version,row['url'])
-    size_bytes(row)
+    if not discovery or row.get('size') is not None:
+        size_bytes(row)
     return row
 
 def size_bytes(row):
@@ -69,7 +70,7 @@ def available(fetch=get):
         check(previous.get('sha256') in (None,digest) and previous.get('public') is not False
               and previous.get('published') is not False,'Updater and feed disagree')
         try:
-            r=lookup(v,digest,fetch)
+            r=lookup(v,digest,fetch,discovery=True)
         except (OSError,subprocess.CalledProcessError):
             # Keep the advertised digest for conflict checks, including pinned
             # versions. USB metadata cannot substitute for this confirmation.
@@ -79,20 +80,29 @@ def available(fetch=get):
             if previous.get('url'):
                 check(location(v,previous['url'])==location(v,r['url']),'Updater location differs from feed')
             if previous.get('size') is not None:
-                check(size_bytes(previous)==size_bytes(r),'Updater archive size differs from feed')
-            rows[v]=dict(r,origin='Next')
+                earlier=size_bytes(previous)
+                if r.get('size') is not None:
+                    check(earlier==size_bytes(r),'Updater archive size differs from feed')
+            # A digest lookup missing its official size cannot pass final
+            # archive verification. Defer just this version, even if USB lists it.
+            rows[v]=dict(r,origin='Next',lookup_pending=r.get('size') is None)
+            if r.get('size') is None and previous.get('size') is not None:
+                rows[v]['size']=previous['size']
     for item in usb_rows(channel(USB,{'os_list':[]})['os_list']):
         v=item.get('name','').removeprefix('Unraid ')
         if not OS.fullmatch(v): continue
         url=item['url']
         path=location(v,url)
-        size=item['image_download_size']
-        check(type(size) is int and 0<size<3*1024**3,'Invalid archive size')
+        size=item.get('image_download_size')
+        if size is not None:
+            check(type(size) is int and 0<size<3*1024**3,'Invalid archive size')
         previous=rows.get(v,{})
         if previous.get('url'):
             check(location(v,previous['url'])==path,'Conflicting USB Creator metadata')
         if previous.get('size') is not None:
-            check(size_bytes(previous)==size,'Conflicting USB Creator archive size')
+            earlier=size_bytes(previous)
+            check(size is None or earlier==size,'Conflicting USB Creator archive size')
+            size=earlier
         if previous.get('public') is False or previous.get('published') is False:
             continue
         if not previous.get('url') or not previous.get('sha256') or not previous.get('size'):

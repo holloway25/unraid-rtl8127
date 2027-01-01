@@ -14,7 +14,7 @@ def kernel_report(rows,known):
     todo,waiting=plan(rows,known)
     statuses={v:'Pinned' for target in known for v in target['releases']}
     for version in waiting:
-        statuses[version]='Waiting for public archive and checksum'
+        statuses[version]='Waiting for public archive, size and checksum'
     for version,row in todo.items():
         statuses[version]=('Build pending USB archive verification' if row.get('needs_lookup')
                            else 'Build pending verified download')

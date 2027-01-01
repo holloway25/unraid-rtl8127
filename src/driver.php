@@ -105,7 +105,24 @@ class Driver {
             return $ko;
         } finally { @unlink($tmp); @unlink($tmp.'.xz'); }
     }
-    function stage(string $json): int {
+    // A missing mount can expose a writable directory in the RAM filesystem.
+    // Never create a substitute boot tree or treat it as a cleared selection.
+    function storage(bool $install=false): void {
+        clearstatcache();
+        $boot=$this->root.'/boot';
+        $error='Boot storage unavailable. Restore access before changing the driver or restarting';
+        if ($this->root==='') {
+            $mounts=@file_get_contents('/proc/self/mountinfo');
+            check($mounts!==false && preg_match('~^\d+ \d+ \d+:\d+ \S+ /boot ~m',$mounts),$error);
+        }
+        check(is_file($boot.'/bzimage') && is_readable($boot.'/bzimage') &&
+              is_dir(dirname($this->base)) && is_readable(dirname($this->base)),$error);
+        if (!$install || file_exists($this->base) || is_file($this->run.'/cancel-pending'))
+            check(!is_link($this->base) && is_dir($this->base) && @scandir($this->base)!==false &&
+                  ($install || is_readable($this->base.'/driver.php')),$error);
+    }
+    function stage(string $json,bool $install=false): int {
+        $this->storage($install);
         check(strlen($json)<=16777216,'Catalog too large');
         $entries=obj($json)['records']??[];
         check(is_array($entries) && array_is_list($entries) && $entries,'Empty catalog');
@@ -133,10 +150,15 @@ class Driver {
                 check($old===null || $old['image']!==$id || $old['revision']!==$r['revision'] || $old===$r,'Conflicting signed revision');
             }
             $this->unpack($r);
-            $writes[$path]=$data;
+            $writes[$id]=[$path,$data,$r['revision']];
         }
         // Reject a bad record anywhere in the catalog before changing any cached revision.
-        foreach ($writes as $path=>$data) save($path,$data);
+        foreach ($writes as $id=>[$path,$data,$revision]) {
+            $this->storage($install);
+            save($path,$data);
+            // Only a successful write repairs this specific cached record.
+            $this->clearRepairHint($id,$revision);
+        }
         return count($writes);
     }
     function repairHint(string $id,int $revision): string {
@@ -147,6 +169,13 @@ class Driver {
         $r=$this->decode(obj(read($file)));
         check($r['image']===$id && $r['revision']===$revision,'Wrong cached image or revision');
         return $r;
+    }
+    // Only defects in the signed cache justify historical restoration.
+    // Runtime space, xz and modinfo failures are independent of cache health.
+    function needsRepair(string $id,int $revision): bool {
+        try { $this->cachedStandard($id,$revision); }
+        catch (\Throwable) { return true; }
+        return false;
     }
     // Import only the previously confirmed Standard record. Do not install the
     // older plugin, import other records, or change the recovery history.
@@ -169,8 +198,11 @@ class Driver {
         }
         check($found!==null,$this->repairHint($id,$revision));
         $n=$this->stage(json_encode(['records'=>[$found]],JSON_THROW_ON_ERROR));
-        // An offline repair is not a refresh. Retain its timestamp, package
-        // count and any diagnostics for other images, including older logs.
+        if (!$n) $this->clearRepairHint($id,$revision);
+        return $n;
+    }
+    function clearRepairHint(string $id,int $revision): void {
+        // Match only this image and revision. Keep boot errors and timestamps.
         $hint='. '.$this->repairHint($id,$revision);
         foreach (['refresh','error'] as $name) {
             $path=$this->run.'/'.$name;
@@ -181,7 +213,6 @@ class Driver {
                 save($path,$updated);
             }
         }
-        return $n;
     }
     function fetch(): string {
         return run(['/usr/bin/curl','-q','-fsS','--proto','=https','--connect-timeout','5','--max-time','40','--max-filesize','16777216',URL],16777216);
@@ -251,8 +282,9 @@ class Driver {
     }
     function refresh(): string {
         // Local cleanup must also run when the network is unavailable.
-        $this->retryCancellation();
         try {
+            $this->storage();
+            $this->retryCancellation();
             $json=$this->fetch();
             $n=$this->stage($json);
             $this->notifyRestart();
@@ -267,8 +299,7 @@ class Driver {
                     continue;
                 }
                 if (!$good) continue;
-                try { $this->cachedStandard($id,$good); }
-                catch (\Throwable) { $msg.=". ".$this->repairHint($id,$good); }
+                if ($this->needsRepair($id,$good)) $msg.=". ".$this->repairHint($id,$good);
             }
             return $json;
         } catch (\Throwable $e) {
@@ -277,6 +308,7 @@ class Driver {
         } finally { save($this->run.'/refresh',gmdate('Y-m-d H:i').' UTC - '.$msg); }
     }
     function autoPlugin(bool $enabled): void {
+        $this->storage();
         if ($enabled) save($this->base.'/auto-plugin',"yes\n");
         elseif (is_file($this->base.'/auto-plugin')) check(unlink($this->base.'/auto-plugin'),'Cannot disable auto-update');
     }
@@ -297,7 +329,21 @@ class Driver {
     function state(string $id): array {
         check(preg_match('/\A[a-f0-9]{64}\z/',$id),'Invalid state image');
         $path=$this->base.'/cache/'.$id.'/state';
-        if (!is_file($path)) return [];
+        if (!is_file($path)) {
+            check(!file_exists($path) && !is_link($path),'Invalid recovery state path');
+            // Link evidence is scoped to the selected adapter and image. It
+            // can restrict boot, but cannot tell us which trials have failed.
+            $images=$this->confirmations(true);
+            if (!array_key_exists($id,$images)) return [];
+            $known=$images[$id];
+            check(is_array($known) && $known,'Invalid confirmation history');
+            foreach ($known as $rev=>$hash)
+                check(is_int($rev) && $rev>0 && $rev<=999999999 && is_string($hash) &&
+                      preg_match('/\A[a-f0-9]{64}\z/',$hash),'Invalid confirmation history');
+            krsort($known,SORT_NUMERIC);
+            $revisions=array_keys($known);
+            return ['good'=>$revisions[0],'previous'=>$revisions[1]??0,'missing'=>true];
+        }
         try {
             $s=obj(read($path));
             foreach ($s as $key=>$value)
@@ -310,14 +356,16 @@ class Driver {
     }
     // Revision history protects the shared package cache. A link confirmation
     // has a narrower scope and must never follow the package to another NIC.
-    function confirmations(): array {
+    function confirmations(bool $strict=false): array {
         $path=$this->base.'/confirmed';
         if (!is_file($path)) return [];
         try {
             $record=obj(read($path));
-            if (is_array($record['images']??null) && ($record['slot']??null)===$this->slot())
-                return $record['images'];
-        } catch (\Throwable) {}
+            check(is_array($record['images']??null) && is_string($record['slot']??null),'Invalid confirmations');
+            if ($record['slot']===$this->slot()) return $record['images'];
+        } catch (\Throwable) {
+            if ($strict) throw new \RuntimeException('Invalid confirmation history. Inspect the cache before retrying');
+        }
         return [];
     }
     function confirmed(string $id,int $rev,string $hash): bool {
@@ -354,7 +402,8 @@ class Driver {
         $bad=$state['trial']??0;
         $good=$state['good']??0;
         // A newer download cannot jump the queue ahead of a recovery boot.
-        if ($bad && !$this->recovered($id,$state)) $fallbackOnly=true;
+        $missing=isset($state['missing']);
+        if ($missing || ($bad && !$this->recovered($id,$state))) $fallbackOnly=true;
         $reason='Waiting for driver';
         foreach ($files as $path) {
             try {
@@ -362,6 +411,8 @@ class Driver {
                 $r=$this->decode(obj(read($path)));
                 check($r['image']===$id && basename($path)===sprintf('%09d.json',$r['revision']),'Wrong boot image or revision');
                 if ($kernel!==null) check($r['kernel']===$kernel && $r['build_id']===$build,'Running kernel mismatch');
+                if ($missing)
+                    check($this->confirmed($id,$r['revision'],$r['sha256']),'Fallback does not match the confirmed module');
                 // Never silently promote a skipped or failed older revision if the
                 // confirmed file is missing. Only the recorded predecessor is safe.
                 if ($r['revision']<$good && $r['revision']!==($state['previous']??0)) {
@@ -381,7 +432,7 @@ class Driver {
                 return [$r,$this->unpack($r)];
             } catch (\Throwable $e) { $reason=$e->getMessage(); }
         }
-        if ($good && $reason!=='Running kernel mismatch') $reason.='. '.$this->repairHint($id,$good);
+        if ($good && $this->needsRepair($id,$good)) $reason.='. '.$this->repairHint($id,$good);
         throw new \RuntimeException($reason);
     }
     function bootImage(): string {
@@ -418,6 +469,7 @@ class Driver {
     function experimental(array $standard,bool $legacyKeep=false): array {
         $id=$standard['image'];
         $state=$this->state($id);
+        check(!isset($state['missing']),'Confirm the working Standard fallback to rebuild recovery history');
         if (isset($state['trial'])) {
             check($this->recovered($id,$state),'Boot the working Standard fallback before trying Experimental');
             check($this->recovered($id,$state,true),'Confirm the recovered Standard link before trying Experimental');
@@ -437,9 +489,13 @@ class Driver {
         return [$r,$this->unpack($r)];
     }
     function standard(): void {
+        $this->storage();
         $path=$this->base.'/selection';
         if (file_exists($path) || is_link($path)) check(@unlink($path),'Cannot clear Experimental selection');
         if (is_file($this->run.'/cancel-pending')) {
+            $this->storage();
+            $entries=@scandir($this->base);
+            check($entries!==false && !in_array('selection',$entries,true),'Cannot verify cancellation on boot storage');
             check(@unlink($this->run.'/cancel-pending'),'Cannot clear pending cancellation marker');
             $this->fallbackNotice('Experimental selection cleared after storage recovery. Standard selected.');
         }
@@ -448,7 +504,7 @@ class Driver {
         $path=$this->base.'/selection';
         // A replacement may still succeed when unlink is denied. An empty
         // selection cannot authorise a later boot to load Experimental.
-        try { save($path,'[]'); }
+        try { $this->storage(); save($path,'[]'); }
         catch (\Throwable) {}
         $hash=@hash_file('sha256',$path);
         try { save($this->run.'/cancel-pending',$hash ?: 'unreadable'); }
@@ -458,6 +514,7 @@ class Driver {
     function retryCancellation(): void {
         $marker=$this->run.'/cancel-pending';
         if (!is_file($marker)) return;
+        try { $this->storage(); } catch (\RuntimeException) { return; }
         $path=$this->base.'/selection';
         // With no reliable original fingerprint, a later read cannot tell
         // the original from a replacement. Only explicit Standard may clear it.
@@ -479,6 +536,7 @@ class Driver {
                     : 'Running driver does not match the requested action');
     }
     function selectExperimental(string $mode): void {
+        $this->storage();
         check(in_array($mode,['once','enable','keep'],true),'Invalid Experimental mode');
         check(!is_file($this->run.'/cancel-pending'),'Select Standard to finish the pending cancellation first');
         $keep=$mode==='keep';
@@ -537,6 +595,7 @@ class Driver {
         }
     }
     function configure(string $slot): void {
+        $this->storage();
         if ($slot==='off') {
             $this->standard();
             @unlink($this->base.'/slot');
@@ -610,6 +669,7 @@ class Driver {
         check(!file_exists($this->root.'/boot/unraidsafemode') && !preg_match('/\bunraidsafemode\b/',read($this->root.'/proc/cmdline')),'Safe mode');
         check($slot!=='' && $this->slot()===$slot && !file_exists($this->run.'/active') &&
               !file_exists($this->run.'/attempted'),'Unselected or already handled');
+        $this->storage();
         $selection=$this->takeSelection();
         check(is_file($this->root.'/boot/config/plugins/unraid-rtl8127.plg'),'Plugin missing');
         $dev=$this->target($slot);
@@ -647,10 +707,12 @@ class Driver {
         }
         if ($mode==='enable') {
             // Reuse the persistent format understood by earlier selector releases.
+            $this->storage();
             save($this->base.'/selection',json_encode([$slot,$id,$r['sha256'],'keep']));
         }
     }
     function confirm(): void {
+        $this->storage();
         $active=$this->active();
         check(!isset($active[5]),'Use Keep Experimental to confirm a patched driver');
         [$slot,$id,$rev,$kernel,$hash]=$active;
@@ -662,6 +724,28 @@ class Driver {
               $cached['kernel']===$kernel && $cached['build_id']===buildId(read($this->root.'/sys/kernel/notes')),
               'Active driver no longer matches the cached package');
         $state=$this->state($id);
+        if (isset($state['missing'])) {
+            check($state['good']===$rev && $this->confirmed($id,$rev,$hash) && sha($this->bootImage())===$id,
+                  'Rebuild history only on the matching confirmed Standard fallback');
+            // Treat all staged replacements as unconfirmed. Keep the newest
+            // blocked until an explicit retry, even after history is rebuilt.
+            unset($state['missing']);
+            if ($state['previous']) {
+                $prior=$this->cachedStandard($id,$state['previous']);
+                check($this->confirmed($id,$prior['revision'],$prior['sha256']),'Previous fallback differs from confirmation');
+            }
+            $entries=@scandir($this->base."/cache/$id");
+            check($entries!==false,'Cannot inspect staged replacements');
+            foreach ($entries as $file) {
+                if (!preg_match('/\A[0-9]{9}\.json\z/',$file)) continue;
+                $candidate=(int)$file;
+                if ($candidate<=($state['trial']??$rev)) continue;
+                $this->cachedStandard($id,$candidate);
+                $state['trial']=$candidate;
+            }
+            $this->resetRecovery($id);
+            save($this->base."/cache/$id/state",json_encode($state,JSON_THROW_ON_ERROR));
+        }
         $recovering=isset($state['trial']) && $state['good']===$rev;
         if ($recovering)
             check(sha($this->bootImage())===$id,'Recovery confirmation requires the matching boot image');
@@ -696,6 +780,7 @@ class Driver {
         return [$id,$state];
     }
     function retry(): void {
+        $this->storage();
         [$id,$state]=$this->retryTarget();
         $this->resetRecovery($id);
         unset($state['trial']);
@@ -783,8 +868,12 @@ class Driver {
                     $lines[]='Revision '.$state['trial'].' unconfirmed. Last working revision '.$state['good'].'. '.
                         ($this->recovered($id,$state)?'Recovery boot completed.':'Recovery boot required before another update.');
                 }
-                if (isset($state['good']) && $r['revision']<$state['good'])
-                    $lines[]='Using the previously confirmed revision. '.$this->repairHint($id,$state['good']);
+                if (isset($state['missing']))
+                    $lines[]='Recovery history missing. Only verified confirmed Standard drivers are allowed. Confirm the working fallback to rebuild history.';
+                if (isset($state['good']) && $r['revision']<$state['good']) {
+                    $lines[]='Using the previously confirmed revision.';
+                    if ($this->needsRepair($id,$state['good'])) $lines[]=$this->repairHint($id,$state['good']);
+                }
             } catch (\Throwable $e) { $lines[]="$label  ".$e->getMessage(); }
         }
         if ($this->slot()) {
@@ -832,7 +921,8 @@ function main(array $argv): void {
             check(preg_match(OS_VERSION,read('/etc/unraid-version')),'Requires Unraid 7.4');
             $d->retryCancellation();
             $seed=read(APP.'/seed.json');
-            $d->stage($seed);
+            $d->stage($seed,true);
+            $d->storage(true);
             $trials=obj($seed)['experimental']??[];
             save($d->base.'/experimental.json',json_encode($trials,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES));
             save($d->base.'/driver.php',read(__FILE__));

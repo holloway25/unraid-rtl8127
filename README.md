@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.01f** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.01g** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -23,7 +23,7 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 
 **Standard** is the default and uses the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
-**Upgrading from 2027.01.01d?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
+**Upgrading from 2027.01.01f?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
 
 **Upgrading from Experimental revision 3?** Revision 4 changes the Experimental package hash. The next normal boot uses Standard. Verify the link, confirm Standard if needed and select revision 4 explicitly. An existing choice only persists for the same adapter address, boot image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
 
@@ -39,6 +39,8 @@ In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapt
 Restart manually when ready. No button changes the running driver. If the first direct activation fails during binding, restart to use Standard. A registered interface alone cannot prove connectivity. If the link fails after activation, use the independent management connection to select Standard, or follow the [console recovery steps](#local-bench-trial).
 
 The first normal boot event for the selected adapter tries to consume a new request, even if the device is busy or the kernel does not match. If removal fails, the loader rejects Experimental for that boot and continues with verified Standard when possible. Duplicate device events cannot repeat the attempt. Safe Mode and unrelated events leave the request in place. A changed PCI address requires fresh confirmation. The plugin retains cached packages for rollback.
+
+**If boot storage disappears**, the plugin stops staging drivers and retains pending cancellation warnings. Restore the original boot storage before retrying.
 
 **If Settings reports cancellation pending**, repair boot storage before restarting. Choose **Use Standard on next boot** and verify the warning has cleared. If the original request could be identified, installation and driver checks can also finish cleanup automatically, even offline. If its identity was unreadable, only explicit Standard selection resolves the warning. If boot storage will accept neither removal nor replacement, the old request can survive a power cycle. The per-boot block lasts only until restart.
 
@@ -77,6 +79,14 @@ Beta coverage was tested with simulated Next and USB Creator entries. The live f
 5. After staging a normal OS update, reload status. It rechecks the actual next image and previous image. A missing package means postpone the reboot. The status is advisory. Test deferral, offline upgrade and rollback in both directions before wider use.
 
 **Recovery** — Boot Unraid Safe Mode from the console to skip the loader. Alternatively remove only `/boot/config/plugins/unraid-rtl8127/slot` from the boot storage while offline. Disabling or removing the plugin leaves the running driver alone. Removal clears the plugin's own rule, schedule and settings page and retains its inactive driver cache. Use the stock rollback process if the OS itself must be rolled back.
+
+## Missing recovery history
+
+If the recovery state disappears but matching link confirmations remain, the loader restricts selection to verified Standard fallbacks for that PCI address and boot image. It checks the signed revision and module hash. Refreshing the catalog cannot release a staged replacement. If the last confirmed package is missing, restore it first.
+
+After testing the last confirmed Standard fallback and management link, select **Confirm working link** to rebuild history. The newest already staged replacement stays blocked until **Retry on next boot**. A genuinely new installation has no previous confirmation. If both the history and confirmations are lost, the plugin cannot identify the previous working revision.
+
+For low runtime space, decompression errors or unavailable tools, correct the reported problem and recheck. A successful online or offline package repair removes its matching restoration instructions while keeping the original boot failure visible.
 
 ## Offline recovery
 
@@ -124,7 +134,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01f --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01g --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 

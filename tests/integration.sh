@@ -128,7 +128,7 @@ END
 chmod 755 "$d/root/tmp/"{wget,curl}
 # Quoting keeps all variable expansion inside the isolated test root.
 # shellcheck disable=SC2016
-bwrap --unshare-all --die-with-parent --uid 0 --gid 0 --clearenv --setenv PATH /usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin --setenv HOME /root --setenv MODE "$2" --setenv EXPECTED "$count" --bind "$d/root" / --dev /dev --proc /proc --chdir / /bin/bash -ec '
+bwrap --unshare-all --die-with-parent --uid 0 --gid 0 --clearenv --setenv PATH /usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin --setenv HOME /root --setenv MODE "$2" --setenv EXPECTED "$count" --bind "$d/root" / --bind "$d/root/boot" /boot --dev /dev --proc /proc --chdir / /bin/bash -ec '
 cat /etc/unraid-version
 php -v
 ls -l /sbin/modinfo /usr/bin/xz /usr/local/sbin/plugin

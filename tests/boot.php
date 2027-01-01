@@ -12,6 +12,7 @@ function hash_file(string $algo,string $file): string|false {
     return \hash_file($algo,$file);
 }
 function disk_free_space(string $dir): float|false {
+    if (($GLOBALS['lowRun']??false) && str_contains($dir,'/run/')) return 1024;
     if (($GLOBALS['lowSpace']??false) && str_contains($dir,'/boot/')) return 1024;
     return \disk_free_space($dir);
 }
@@ -22,6 +23,12 @@ function reject($fn,$msg) {
 }
 class Sim extends Driver {
     public bool $registerInterface=true;
+    public bool $loseStorageOnFetch=false;
+    public string $unpackFailure='';
+    function unpack(array $r): string {
+        if ($this->unpackFailure!=='') throw new \RuntimeException($this->unpackFailure);
+        return parent::unpack($r);
+    }
     public array $notices=[];
     public bool $failNotify=false;
     function sendRestartNotice(array $next): void {
@@ -35,6 +42,8 @@ class Sim extends Driver {
     function kernel(): string { return $this->release; }
     function fetch(): string {
         if ($this->reply==='') throw new \RuntimeException('Offline');
+        if ($this->loseStorageOnFetch)
+            check(rename($this->root.'/boot',$this->root.'/detached'),'Cannot detach storage during download');
         return $this->reply;
     }
     function bind(string $dev,array $r,string $ko): void {
@@ -51,13 +60,6 @@ $lock=$d->lock();
 reject(fn()=>$d->lock(),'Concurrent write blocked');
 $all=read($root.'/remote.json');
 $future=read($root.'/future.json');
-ok($d->pluginUpdate($future)===null,'Plugin auto-install defaults off');
-$d->autoPlugin(true);
-ok($d->pluginUpdate($all)===null,'No reinstall of same plugin version');
-reject(fn()=>$d->pluginUpdate($future),'Automatic plugin update requires matching signed digest');
-$d->update='future';
-ok(read($d->pluginUpdate($future))==='future','New signed plugin stages for native installation');
-$d->autoPlugin(false);
 $catalog=obj($all);
 foreach ($catalog['records'] as $record) {
     $meta=obj(base64_decode($record['body'],true));
@@ -98,6 +100,13 @@ function boot($os) {
     clearstatcache();
 }
 boot('7.4.0');
+ok($d->pluginUpdate($future)===null,'Plugin auto-install defaults off');
+$d->autoPlugin(true);
+ok($d->pluginUpdate($all)===null,'No reinstall of same plugin version');
+reject(fn()=>$d->pluginUpdate($future),'Automatic plugin update requires matching signed digest');
+$d->update='future';
+ok(read($d->pluginUpdate($future))==='future','New signed plugin stages for native installation');
+$d->autoPlugin(false);
 ok($d->stage($first)===1 && $d->slot()==='','First install leaves binding disabled');
 ok(str_contains($d->status(),'PCIe link  unavailable'),'No made-up PCIe generation without readings');
 foreach (['2.5','5.0','8.0','16.0','32.0','64.0','128.0'] as $n=>$rate) {
@@ -179,6 +188,10 @@ reject(fn()=>$d->refresh(),'Offline refresh');
 $d->reply=substr($all,0,-21);
 reject(fn()=>$d->refresh(),'Interrupted catalog transfer');
 $d->reply=$all;
+$d->loseStorageOnFetch=true;
+reject(fn()=>$d->refresh(),'Disappearing storage during download blocks staging');
+$d->loseStorageOnFetch=false;
+ok(!file_exists("$root/boot") && rename("$root/detached","$root/boot"),'Refresh never creates a temporary boot tree');
 $lowSpace=true;
 reject(fn()=>$d->refresh(),'Low storage blocks new package');
 $lowSpace=false;
@@ -252,6 +265,31 @@ if ($experiments) {
         boot('7.4.1');
         $d->early($slot);
         ok(!isset($d->active()[5]) && !is_file($choice),"$request stays Standard on the next boot");
+        $d->selectExperimental($request);
+        $originalChoice=read($choice);
+        boot('7.4.1');
+        $cannotDeleteChoice=$lowSpace=true;
+        $d->onAdd($slot);
+        $cannotDeleteChoice=$lowSpace=false;
+        $marker=$d->run.'/cancel-pending';
+        $fingerprint=read($marker);
+        foreach (["$root/boot",$d->base] as $directory) {
+            check(rename($directory,"$root/detached"),'Cannot detach test storage');
+            $d->retryCancellation();
+            reject(fn()=>$d->standard(),"$request explicit cancellation refuses lost storage");
+            reject(fn()=>$d->refresh(),"$request refresh refuses lost storage");
+            reject(fn()=>$d->stage($all,true),"$request installation cannot substitute a temporary cache");
+            ok(!file_exists($directory) && read($marker)===$fingerprint &&
+               str_contains($d->status(),'cancellation pending') && str_contains(read($d->run.'/refresh'),'Boot storage unavailable'),
+               "$request storage loss preserves warning and creates no temporary packages");
+            check(rename("$root/detached",$directory),'Cannot restore test storage');
+        }
+        ok(read($choice)===$originalChoice,"$request disappeared storage kept the original selection");
+        $d->refresh();
+        ok(!file_exists($choice) && !is_file($marker),"$request verified storage recovery retries cleanup");
+        boot('7.4.1');
+        $d->early($slot);
+        ok(!isset($d->active()[5]),"$request reboot after cleanup stays Standard");
         foreach ([false,true] as $readOnly) {
             $d->selectExperimental($request);
             $savedChoice=read($choice);
@@ -471,6 +509,33 @@ if ($experiments) {
     $d->configure($slot);
 }
 $path=$d->base."/cache/$id/".sprintf("%09d.json",$revB);
+$cacheHash=sha($path);
+foreach (['Low space','xz failed','modinfo failed'] as $failure) {
+    $lowRun=$failure==='Low space';
+    $d->unpackFailure=$lowRun?'':$failure;
+    $error='';
+    try { $d->current(); } catch (\Throwable $e) { $error=$e->getMessage(); }
+    $lowRun=false;
+    $d->unpackFailure='';
+    ok(str_contains($error,$failure) && !str_contains($error,'Restore signed') &&
+       $d->current()[0]['revision']===$revB && sha($path)===$cacheHash,
+       "$failure on a valid signed driver preserves the real error without historical recovery advice");
+}
+boot('7.4.1');
+unlink($path);
+reject(fn()=>$d->onAdd($slot),'Missing confirmed package causes a boot error');
+$hint=$d->repairHint($id,$revB);
+$otherHint=$d->repairHint($other,$revA);
+$errorPath=$d->run.'/error';
+$bootError=read($errorPath);
+ok(str_contains($bootError,$hint),'Real missing driver provides offline instructions');
+save($errorPath,'09:45 UTC '.$bootError.'. '.$otherHint);
+$d->reply=$all;
+$d->refresh();
+ok(!str_contains($d->status(),$hint) && str_contains(read($errorPath),'09:45 UTC '.explode('. Restore',$bootError)[0]) &&
+   str_contains(read($errorPath),$otherHint) && str_contains(read($d->run.'/refresh'),'1 new or repaired') &&
+   $d->current()[0]['revision']===$revB,'Online repair clears only matching advice and preserves the boot failure');
+$d->onAdd($slot);
 save($path,json_encode($a));
 ok($d->stage($all)===1,'Repair misplaced signed cache entry');
 save($path,'broken');
@@ -546,6 +611,45 @@ $d->reply=$all;
 ok($d->stage($all)===0 && $d->current()[0]['revision']===$next,'Older catalog cannot downgrade a signed revision');
 $statePath=$d->base."/cache/$id/state";
 $originalState=read($statePath);
+boot('7.4.1');
+$d->early($slot);
+ok($d->active()[2]===$next,'Replacement active before loss of history');
+unlink($statePath);
+$d->reply=read($root.'/new.json');
+$d->refresh();
+reject(fn()=>$d->confirm(),'Running replacement cannot reconstruct missing history as its own confirmation');
+$identity=read($d->base.'/confirmed');
+$wrong=obj($identity);
+$wrong['slot']='0000:08:00.0';
+save($d->base.'/confirmed',json_encode($wrong));
+ok($d->state($id)===[],'Another adapter cannot supply the missing history');
+$wrong=obj($identity);
+$wrong['images'][$id][$revB]=str_repeat('0',64);
+save($d->base.'/confirmed',json_encode($wrong));
+reject(fn()=>$d->current(),'Missing state requires the exact surviving module hash');
+save($d->base.'/confirmed',$identity);
+unlink($path);
+reject(fn()=>$d->current(),'Missing history and missing fallback never promote the replacement');
+ok($d->restore($root.'/remote.json',$id,$revB)===1 && !file_exists($statePath),
+   'Offline repair with surviving confirmation preserves the history barrier');
+foreach ([1,2] as $cycle) {
+    boot('7.4.1');
+    $d->onAdd($slot);
+    $d->refresh();
+    ok($d->active()[2]===$revB && $d->current()[0]['revision']===$revB && !file_exists($statePath)
+       && str_contains($d->status(),'Recovery history missing') && $d->pendingRestart()===null,
+       "Missing history boot $cycle stays on the exact fallback across refresh");
+}
+if ($experiments) reject(fn()=>$d->selectExperimental('once'),'Experimental waits for history repair');
+$d->confirm();
+ok($d->state($id)===['good'=>$revB,'previous'=>0,'trial'=>$next] && $d->current()[0]['revision']===$revB,
+   'Reconfirming the fallback reconstructs history with the staged replacement blocked');
+boot('7.4.1');
+$d->early($slot);
+ok($d->active()[2]===$revB,'Repaired history still requires explicit retry');
+$d->retry();
+ok(read($statePath)===$originalState,'Explicit retry restores normal trial handling');
+$d->reply=$all;
 boot('7.4.1');
 $lowSpace=true;
 $d->early($slot);

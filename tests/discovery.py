@@ -147,6 +147,38 @@ class Discovery(unittest.TestCase):
                     row['size']=None
                     self.assertIn(v,[r['version'] for r in self.rows()])
 
+    def test_missing_size_waits_without_blocking_independent_builds(self):
+        other=self.entry('7.4.99-beta.1')
+        for size in ('absent',None):
+            row=self.entry(self.version)
+            if size is None: row['size']=None
+            else: del row['size']
+            new,waiting=plan([self.entry(self.older),row,other],[])
+            self.assertEqual(set(new),{self.older,other['version']})
+            self.assertEqual(waiting,[self.version])
+            with self.assertRaises(ValueError): plan([dict(row,sha256='invalid')],[])
+            with self.assertRaises(ValueError): plan([dict(row,url='http://example.org')],[])
+        for size in (0,'0','',False,1.0,'bad',-1,3*1024**3):
+            with self.assertRaises(ValueError): plan([dict(row,size=size),other],[])
+
+    def test_missing_channel_sizes_and_final_check(self):
+        del self.data[self.lookup]['size']
+        new,waiting=plan(self.rows(),[])
+        self.assertEqual((set(new),waiting),({self.older},[self.version]))
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'archive'
+            p.write_bytes(self.content)
+            with self.assertRaises(ValueError): confirm(self.entry(self.version),p,self.data.__getitem__)
+        self.data[self.lookup]=self.entry(self.version)
+        item=self.data[USB]['os_list'][0]['subitems'][0]
+        item['image_download_size']=None
+        new,waiting=plan(self.rows(),[])
+        self.assertEqual((set(new),waiting),({self.version},[self.older]))
+        self.data[FEED].append(self.entry(self.older))
+        self.assertEqual(set(plan(self.rows(),[])[0]),{self.older,self.version})
+        item['image_download_size']=0
+        with self.assertRaises(ValueError): self.rows()
+
     def test_size_limit_precedes_download(self):
         row=self.entry(self.version)
         with tempfile.TemporaryDirectory() as root, patch('releases.subprocess.run') as run:

@@ -57,8 +57,12 @@ def plan(rows, known):
             waiting.append(v)
             continue
         location(v,row['url'])
+        check((not digest and row.get('needs_lookup')) or
+              (isinstance(digest,str) and SHA.fullmatch(digest)),'Invalid release digest')
+        if row.get('size') is None:
+            waiting.append(v)
+            continue
         size_bytes(row)
-        check((not digest and row.get('needs_lookup')) or SHA.fullmatch(digest),'Invalid release digest')
         new[v] = row
     check(seen,'No 7.4 feed rows')
     return new, sorted(set(waiting))
@@ -155,7 +159,7 @@ def build(rows,known,cache_by_version=None,evidence=None):
     todo,waiting = plan(rows,known)
     by_image={m['image']:m for m in known}
     changes={}
-    for v in waiting: print(v,'waiting for a public archive and checksum')
+    for v in waiting: print(v,'waiting for a public archive, size and checksum')
     for v,row in sorted(todo.items()):
         cache=cache_by_version[v] if cache_by_version is not None else None
         print('Inspecting',v,flush=True)
