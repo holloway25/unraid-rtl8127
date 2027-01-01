@@ -334,7 +334,9 @@ class Driver {
         $path=$this->base.'/selection';
         if (file_exists($path) || is_link($path)) check(unlink($path),'Cannot clear Experimental selection');
     }
-    function selectExperimental(bool $keep): void {
+    function selectExperimental(string $mode): void {
+        check(in_array($mode,['once','enable','keep'],true),'Invalid Experimental mode');
+        $keep=$mode==='keep';
         $this->loaderReady();
         $active=$this->active();
         [$slot,$id,$rev,,$hash]=$active;
@@ -345,29 +347,30 @@ class Driver {
         $expected=$keep ? $trial : $standard;
         check($id===$expected['image'] && $rev===$expected['revision'] && $hash===$expected['sha256']
               && isset($active[5])===$keep,'Running driver does not match the requested action');
-        save($this->base.'/selection',json_encode([$slot,$id,$trial['sha256'],$keep?'keep':'once']));
+        save($this->base.'/selection',json_encode([$slot,$id,$trial['sha256'],$mode]));
     }
     function selectedTrial(array $standard): array {
         $selection=obj(read($this->base.'/selection'));
         [$trial,$ko]=$this->experimental($standard);
         $mode=$selection[3]??'';
-        check(in_array($mode,['once','keep'],true) &&
+        check(in_array($mode,['once','enable','keep'],true) &&
               $selection===[$this->slot(),$standard['image'],$trial['sha256'],$mode],
               'Experimental selection no longer matches this adapter or package');
         return [$trial,$ko,$mode];
     }
     function bootDriver(array $standard,string $ko): array {
-        if (!is_file($this->base.'/selection')) return [$standard,$ko];
+        if (!is_file($this->base.'/selection')) return [$standard,$ko,null];
         try {
             $this->loaderReady();
             [$trial,$candidate,$mode]=$this->selectedTrial($standard);
-            // Consume the one-shot choice before any hardware operation.
-            if ($mode==='once') $this->standard();
-            return [$trial,$candidate];
+            // A first activation must survive the probe before it can persist.
+            // Existing confirmed selections need no writes on ordinary boots.
+            if ($mode!=='keep') $this->standard();
+            return [$trial,$candidate,$mode];
         } catch (\Throwable $e) {
             try { $this->standard(); } catch (\Throwable) {}
             try { save($this->run.'/fallback','Using Standard. '.$e->getMessage()); } catch (\Throwable) {}
-            return [$standard,$ko];
+            return [$standard,$ko,null];
         }
     }
     function configure(string $slot): void {
@@ -439,7 +442,7 @@ class Driver {
         check($this->slot()===$slot && !file_exists($this->run.'/active'),'Unselected or already handled');
         $dev=$this->target($slot);
         check(!is_link("$dev/driver") && in_array(trim(read("$dev/driver_override")),['','(null)'],true),'Device reserved or bound');
-        [$r,$ko]=$this->bootDriver(...$this->current());
+        [$r,$ko,$mode]=$this->bootDriver(...$this->current());
         $id=$r['image'];
         $s=$this->state($id);
         if ($r['format']===1 && isset($s['good']) && $r['revision']>$s['good']) {
@@ -453,6 +456,10 @@ class Driver {
         $active=[$slot,$id,$r['revision'],$r['kernel'],$r['sha256']];
         if ($r['format']===2) $active[]='experimental';
         save($this->run.'/active',json_encode($active));
+        if ($mode==='enable') {
+            // Reuse the persistent format understood by earlier selector releases.
+            save($this->base.'/selection',json_encode([$slot,$id,$r['sha256'],'keep']));
+        }
     }
     function confirm(): void {
         $active=$this->active();
@@ -557,7 +564,11 @@ class Driver {
                 if ($p===($branch??null) && is_file($this->base.'/selection')) {
                     try {
                         [$r,,$mode]=$this->selectedTrial($r);
-                        $lines[]='Driver choice  Experimental '.($mode==='once'?'for one boot':'confirmed');
+                        $lines[]='Driver choice  Experimental '.match ($mode) {
+                            'once'=>'for one boot',
+                            'enable'=>'will stay enabled after the first successful startup',
+                            'keep'=>'enabled',
+                        };
                     } catch (\Throwable $e) { $lines[]='Using Standard. '.$e->getMessage(); }
                 }
                 $lines[]="$label  ".$r['kernel'].' / '.$r['driver'].' / rev '.$r['revision'].' verified locally';

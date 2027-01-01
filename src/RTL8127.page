@@ -19,11 +19,19 @@ try {
                 $rtl->standard();
                 $rtlNotice='Standard selected. Restart to switch if Experimental is running.'; break;
             case 'experimental':
+            case 'enable-experimental':
             case 'keep':
                 \RTL8127\check(($_POST['trial_ack']??'')==='yes','Confirm the trial precautions first');
-                $keepTrial=$_POST['rtl_action']==='keep';
-                $rtl->selectExperimental($keepTrial);
-                $rtlNotice=$keepTrial?'Experimental confirmed for this image.':'Restart to try Experimental once.'; break;
+                $mode8127=match ($_POST['rtl_action']) {
+                    'experimental'=>'once', 'enable-experimental'=>'enable', 'keep'=>'keep',
+                };
+                $rtl->selectExperimental($mode8127);
+                $rtlNotice=match ($mode8127) {
+                    'once'=>'Restart to try Experimental once.',
+                    'enable'=>'Restart to enable Experimental on this image. It will stay enabled after a successful startup.',
+                    'keep'=>'Experimental confirmed for this image.',
+                };
+                break;
             case 'refresh': $rtl->refresh(); $rtlNotice='Driver check completed.'; break;
             case 'enable':
                 \RTL8127\check(($_POST['bench']??'')==='yes','Confirm access to a separate recovery console first');
@@ -68,10 +76,19 @@ try {
 <?php elseif ($rtlChoiceError): ?>
 <p><?=$escape8127($rtlChoiceError)?></p>
 <button type="button" disabled>Try Experimental for one boot</button>
+<button type="button" disabled>Enable Experimental</button>
 <?php else: ?>
-<p>Experimental has no hardware validation. Use a spare system with separate console access. Standard returns on the following boot unless you keep Experimental.</p>
-<label><input type="checkbox" name="trial_ack" value="yes"> <?=$rtlTesting?'I have verified the Experimental link and management access.':'I have independent console access and accept the risk of losing the link.'?></label>
-<button type="submit" name="rtl_action" value="<?=$rtlTesting?'keep':'experimental'?>"><?=$rtlTesting?'Keep Experimental':'Try Experimental for one boot'?></button>
+<p>Experimental has no hardware validation. Use a spare system with separate console access.</p>
+<?php if ($rtlTesting): ?>
+<p>Standard will return at the next restart unless you keep Experimental.</p>
+<label><input type="checkbox" name="trial_ack" value="yes"> I have verified the Experimental link and management access.</label><br>
+<button type="submit" name="rtl_action" value="keep">Keep Experimental</button>
+<?php else: ?>
+<p><strong>Try</strong> returns to Standard after one boot. <strong>Enable</strong> keeps Experimental on subsequent boots for this adapter and image until you switch back.</p>
+<label><input type="checkbox" name="trial_ack" value="yes"> I have independent console access and accept the risk of losing the link.</label><br>
+<button type="submit" name="rtl_action" value="experimental">Try Experimental for one boot</button>
+<button type="submit" name="rtl_action" value="enable-experimental">Enable Experimental</button>
+<?php endif; ?>
 <?php endif; ?>
 <h3>Plugin updates</h3>
 <p>Driver downloads are automatic. Installing newer signed versions of the plugin itself is optional.</p>

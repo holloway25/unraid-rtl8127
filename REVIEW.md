@@ -1,4 +1,10 @@
-# Release review for 2027.01.01a
+# Release review for 2027.01.01b
+
+Direct enable and the one-boot trial both require a confirmed Standard fallback with a live link. The loader clears a new request before binding the device. Only direct enable saves a persistent selection after registering one interface. This check cannot establish VLAN, management or physical link health. Previously kept selections continue to work.
+
+The test suite now includes 128 package and simulated boot checks. The isolated settings-page tests exercise both controls, missing acknowledgements, stale sessions, repeated simulated boots and switching back to Standard. Driver packages and the update feed's four Standard records are unchanged. Physical hardware validation remains pending.
+
+## Selector release 2027.01.01a
 
 Standard retains the same four signed driver records as 2027.01.01. [Experimental](trial/README.md) has a distinct signed record format and never enters the Standard driver catalog. A trial requires a working Standard link and is consumed before binding. Keeping it requires explicit confirmation. Disabling the loader clears the selection.
 

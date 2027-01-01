@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.01a** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.01b** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -23,10 +23,16 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 
 **Standard** is the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
-1. In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapter. Restart manually, test the Standard link and VLANs, then select **Confirm working link**. Without a confirmed fallback the trial button stays disabled.
-2. Under **Driver selection**, confirm console access and select **Try Experimental for one boot**. The working connection stays in place. Restart manually to try the patch.
-3. Check the displayed driver, link, VLAN traffic and management access. Choose **Keep Experimental** to keep this exact build for this image and PCI slot. Otherwise the next restart returns to Standard. If the trial loses connectivity, use the independent console to restart.
-4. **Use Standard on next boot** cancels a pending trial or ends a kept selection. **Disable for next boot** restores Unraid's normal driver choice. No button restarts the server or swaps a running driver.
+In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapter, restart manually and verify the Standard link and VLANs. Choose **Confirm working link** to establish a fallback. Under **Driver selection**, acknowledge console access and choose how to use Experimental.
+
+| Control | What happens |
+| --- | --- |
+| **Try Experimental for one boot** | The next boot uses Experimental once. If the link and management access work, select **Keep Experimental** during that session to retain it. Otherwise the following boot returns to Standard. |
+| **Enable Experimental** | The next boot uses Experimental directly. Once the driver binds and registers one interface, it stays enabled on subsequent boots for this adapter and image. No separate trial or confirmation is needed. |
+| **Use Standard on next boot** | Cancels a pending selection or returns an enabled adapter to Standard. |
+| **Disable for next boot** | Restores Unraid's normal driver choice. |
+
+Restart manually when ready. No button changes the running driver. If the first direct activation fails during binding, restart to use Standard. A registered interface alone cannot prove connectivity. If the link fails after activation, use the independent management connection to select Standard, or follow the [console recovery steps](#local-bench-trial).
 
 A different boot image, a changed Standard revision or a mismatched trial package invalidates the choice when evaluated. The normal update catalog contains only Standard records. Experimental packages ship in the plugin itself. A new kernel can receive Standard support before a matching Experimental build is reviewed.
 
@@ -89,7 +95,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01a --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01b --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 

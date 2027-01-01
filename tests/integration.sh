@@ -29,7 +29,7 @@ mkdir "$d/root"
 tail -c +"$offset" "$input/bzroot" | zstd -dc | bwrap --unshare-all --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --dev /dev --bind "$d/root" /out --chdir /out /usr/bin/cpio --quiet --no-absolute-filenames --no-preserve-owner -id 'bin/*' 'etc/*' 'lib64/*' 'sbin/*' 'var/*'
 unsquashfs -processors 4 -no-progress -no-xattrs -d "$d/root/usr" "$input/bzmodules" bin sbin lib64 local/emhttp local/sbin share/zoneinfo >"$d/log"
 mkdir -p "$d/root"/{boot/config/plugins,boot/config/plugins-removed,run,tmp/plugins,proc,dev,sys,var/log/plugins,var/local/emhttp}
-cp tests/listing.php "$d/root/tmp/"
+cp tests/listing.php tests/selector.php "$d/root/tmp/"
 cp "$input/bzimage" "$d/root/boot/bzimage"
 cp "$dist/unraid-rtl8127.plg" "$d/root/tmp/"
 mkdir -p "$d/root/tmp/old"
@@ -62,7 +62,7 @@ $test->confirm();
 $trials=obj(read($test->base.'/experimental.json'));
 if ($trials) {
     $standard=$test->active();
-    $test->selectExperimental(false);
+    $test->selectExperimental('once');
     check($test->active()===$standard,'Selection touched the live driver');
     // Simulated cold boot. The test root contains only fixture PCI devices.
     foreach ([true,false] as $patched) {
@@ -218,6 +218,7 @@ if [[ $MODE != catalog ]]; then
   touch "/lib/modules/$kernel/"{modules.dep,modules.order,modules.builtin,modules.builtin.modinfo}
   mv /var/log/plugins/unraid-rtl8127.plg /tmp/registered
   php /tmp/probe.php
+  php /tmp/selector.php
   mv /tmp/registered /var/log/plugins/unraid-rtl8127.plg
 fi
 

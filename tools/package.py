@@ -68,7 +68,7 @@ def package(key,version,dest,experimental=False):
     php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
     xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
                    icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    ET.SubElement(xml,'CHANGES').text='Choose Standard or a separately signed Experimental trial in Settings. An unconfirmed trial returns to Standard on the following boot. Test on spare hardware. Standard is the default. Hardware validation is pending. Verify independent console access before enabling the loader.'
+    ET.SubElement(xml,'CHANGES').text='Enable Experimental directly or try it for one boot. Both options require a confirmed Standard link. Switching drivers takes effect at restart. Physical testing is pending.'
     def file(name,data,mode='0644'):
         f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)
         ET.SubElement(f,'SHA256').text=sha(data)
