@@ -31,6 +31,32 @@ def module(pin,path,fmt):
     m.update(format=fmt,driver=full_version,xz=b64(xz),xz_sha256=sha(xz))
     return m
 
+def manifest_bytes(seed,pub,version):
+    src=ROOT/'src'
+    php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
+    xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
+                   icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
+    ET.SubElement(xml,'CHANGES').text='Failed first activations expire. Standard recovery takes priority over newer updates. Low boot storage uses a verified fallback. Reconfirm the Standard link for this PCI address before selecting Experimental. Driver binaries are unchanged.'
+    def file(name,data,mode='0644'):
+        f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)
+        ET.SubElement(f,'SHA256').text=sha(data)
+        ET.SubElement(f,'INLINE').text=b64(data)
+    file(APP+'/driver.php',php)
+    file(APP+'/seed.json',seed)
+    file(APP+'/README.md',(src/'README.md').read_bytes())
+    file(APP+'/RTL8127.page',(src/'RTL8127.page').read_bytes())
+    file(HOOK,(src/'hook.sh').read_bytes(),'0755')
+    def script(method,script):
+        f=ET.SubElement(xml,'FILE',Run='/bin/bash',Method=method)
+        ET.SubElement(f,'INLINE').text=script+'\n'
+    script('install',f'set -e\n/usr/bin/php {APP}/driver.php install')
+    script('remove',f'''set -e
+/usr/bin/php {APP}/driver.php remove
+rm -f {HOOK}
+/bin/bash /usr/local/sbin/update_cron''')
+    ET.indent(xml)
+    return ET.tostring(xml,encoding='utf-8',xml_declaration=True)
+
 def package(key,version,dest,experimental=False):
     pins=json.loads((ROOT/'trial/pins.json').read_text()) if experimental else {}
     trials={}
@@ -64,31 +90,8 @@ def package(key,version,dest,experimental=False):
     if experimental and (not trials or len(trials)!=len(pins)): raise ValueError('Missing experimental builds')
     seed=compact({'records':records,'experimental':trials})
     if len(seed)>16777216: raise ValueError('Catalog exceeds loader limit')
-    src=ROOT/'src'
-    php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
-    xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
-                   icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    ET.SubElement(xml,'CHANGES').text='Enable Experimental directly or try it for one boot. Both options require a confirmed Standard link. Switching drivers takes effect at restart. Physical testing is pending.'
-    def file(name,data,mode='0644'):
-        f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)
-        ET.SubElement(f,'SHA256').text=sha(data)
-        ET.SubElement(f,'INLINE').text=b64(data)
-    file(APP+'/driver.php',php)
-    file(APP+'/seed.json',seed)
-    file(APP+'/README.md',(src/'README.md').read_bytes())
-    file(APP+'/RTL8127.page',(src/'RTL8127.page').read_bytes())
-    file(HOOK,(src/'hook.sh').read_bytes(),'0755')
-    def script(method,script):
-        f=ET.SubElement(xml,'FILE',Run='/bin/bash',Method=method)
-        ET.SubElement(f,'INLINE').text=script+'\n'
-    script('install',f'set -e\n/usr/bin/php {APP}/driver.php install')
-    script('remove',f'''set -e
-/usr/bin/php {APP}/driver.php remove
-rm -f {HOOK}
-/bin/bash /usr/local/sbin/update_cron''')
-    ET.indent(xml)
     out=dest/'unraid-rtl8127.plg'
-    manifest=ET.tostring(xml,encoding='utf-8',xml_declaration=True)
+    manifest=manifest_bytes(seed,pub,version)
     plugin=signed(dict(name='unraid-rtl8127',version=version,sha256=sha(manifest)),key)
     catalog=compact(dict(records=records,plugin=plugin))
     if len(catalog)>16777216 or len(manifest)>25165824: raise ValueError('Output exceeds update limits')

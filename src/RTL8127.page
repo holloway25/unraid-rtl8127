@@ -78,7 +78,7 @@ try {
 <button type="button" disabled>Try Experimental for one boot</button>
 <button type="button" disabled>Enable Experimental</button>
 <?php else: ?>
-<p>Experimental has no hardware validation. Use a spare system with separate console access.</p>
+<p>Experimental has no hardware validation. Use a spare system with separate console access. A failed first attempt expires, even if the adapter is busy.</p>
 <?php if ($rtlTesting): ?>
 <p>Standard will return at the next restart unless you keep Experimental.</p>
 <label><input type="checkbox" name="trial_ack" value="yes"> I have verified the Experimental link and management access.</label><br>
@@ -101,7 +101,7 @@ try {
 <p>Use a separate test machine with console access. Hardware binding and recovery still need testing. No adapter will be changed while the server is running.</p>
 <?php if ($rtl->slot()): ?>
 <?php if (!$rtlTesting): ?>
-<p>After testing the selected adapter and management access, confirm its working link. Unconfirmed replacements fall back to the last confirmed driver on the next matching boot.</p>
+<p>Confirm the working link after testing the selected adapter and management access. A change of PCI address requires fresh confirmation. An unconfirmed Standard update must boot a working fallback before any newer revision can run.</p>
 <button type="submit" name="rtl_action" value="confirm">Confirm working link</button>
 <?php if ($rtlCanRetry): ?>
 <button type="submit" name="rtl_action" value="retry">Retry on next boot</button>

@@ -21,6 +21,7 @@ function restartFixture(Driver $d): array {
     $dev=$d->target($slot);
     $kernel=$d->kernel();
     unlink($d->run.'/active');
+    @unlink($d->run.'/attempted');
     unlink($dev.'/driver');
     unlink("/lib/modules/$kernel/extra/unraid-rtl8127/r8127.ko");
     save("$dev/driver_override","(null)\n");

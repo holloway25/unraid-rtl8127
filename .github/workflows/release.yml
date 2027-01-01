@@ -1,0 +1,34 @@
+name: Published RTL8127 files
+on:
+  push:
+    paths:
+      - 'catalog.json'
+      - 'unraid-rtl8127.plg'
+      - 'src/**'
+      - 'targets/**'
+      - 'trial/**'
+      - 'tools/package.py'
+      - 'tools/release.pub'
+      - 'tools/verify_release.py'
+      - 'tests/release.py'
+      - '.github/workflows/release.yml'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check the published installer, signed catalog and pinned driver builds
+        run: |
+          if ! command -v modinfo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y kmod
+          fi
+          python3 tools/verify_release.py
+          python3 tests/release.py

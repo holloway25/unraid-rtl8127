@@ -67,6 +67,7 @@ if ($trials) {
     // Simulated cold boot. The test root contains only fixture PCI devices.
     foreach ([true,false] as $patched) {
         unlink($test->run.'/active');
+        @unlink($test->run.'/attempted');
         unlink($dev.'/driver');
         unlink($path);
         save("$dev/driver_override","(null)\n");

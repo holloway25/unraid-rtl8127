@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.01b** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.01c** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -23,6 +23,8 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 
 **Standard** is the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
+**Upgrading from an earlier version?** Confirm the working Standard link again before making a new Experimental selection. Previously kept Experimental selections remain valid for the same adapter address, image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
+
 In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapter, restart manually and verify the Standard link and VLANs. Choose **Confirm working link** to establish a fallback. Under **Driver selection**, acknowledge console access and choose how to use Experimental.
 
 | Control | What happens |
@@ -33,6 +35,8 @@ In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapt
 | **Disable for next boot** | Restores Unraid's normal driver choice. |
 
 Restart manually when ready. No button changes the running driver. If the first direct activation fails during binding, restart to use Standard. A registered interface alone cannot prove connectivity. If the link fails after activation, use the independent management connection to select Standard, or follow the [console recovery steps](#local-bench-trial).
+
+The first normal boot event for the selected adapter consumes a new request, even if the device is busy or the kernel does not match. Safe Mode and unrelated events leave the request in place. A changed PCI address requires fresh confirmation. The plugin retains cached packages for rollback.
 
 A different boot image, a changed Standard revision or a mismatched trial package invalidates the choice when evaluated. The normal update catalog contains only Standard records. Experimental packages ship in the plugin itself. A new kernel can receive Standard support before a matching Experimental build is reviewed.
 
@@ -78,7 +82,9 @@ The plugin checks after installation and successful manual or scheduled refreshe
 
 The install/update hook and local checks at 00:17, 06:17, 12:17 and 18:17 use a fixed HTTPS catalog URL. Each signed record includes its compressed package. It is checked against the embedded public key, compressed and raw SHA-256, architecture, driver name, version, PCI alias, dependencies and kernel version string. Files are committed by same-directory rename and retained per image and revision. If storage drops below the reserve, staging stops.
 
-Boot runs offline. The udev rule checks the configured PCI address, exact boot image, running kernel version and GNU build ID. It prepares a RAM copy for the stock reloader and uses a per-device override. Selection is by image and revision. After a known working revision has been confirmed, an unconfirmed replacement falls back to the confirmed revision at the following boot. After checking recovery access, use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact. Until the first confirmation for a new image there is no earlier working revision for that image.
+Boot runs offline. The udev rule checks the configured PCI address, exact boot image, running kernel version and GNU build ID. It prepares a RAM copy for the stock reloader and uses a per-device override. Selection is by image and revision. After a known working revision has been confirmed, an unconfirmed replacement falls back to a verified working revision on the next matching boot. Later downloads can enter the cache but must wait for a successful recovery boot before they can run. If the replacement trial cannot be recorded, the loader checks the fallback against the exact boot image, kernel and build ID. Settings and the system log report this decision.
+
+The failed revision stays blocked. Once the confirmed fallback is running, if no newer revision is pending, check recovery access and use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact. Until the first confirmation for a new image there is no earlier working revision for that image.
 
 The plugin code has a separate opt-in signed update check. Native plugin-manager checks use Unraid's normal trust model. The plugin never applies OS updates or initiates a reboot. Published plugins and catalogs use a dedicated release key. Local test builds use separate keys. Install the public plugin through Unraid to switch from a local test build.
 
@@ -95,7 +101,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01b --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01c --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 
@@ -117,7 +123,9 @@ These tests run the shipped userspace and plugin manager inside isolated filesys
 
 ## Publication status
 
-The GitHub Actions workflow is configured for six-hour checks once merged on the default branch. Upstream driver checks run separately so a new vendor release can be flagged while a compatible pinned driver builds for new kernels. A new public release triggers a trial build, packaging with a disposable key and simulated boot tests. Pushes and manual runs also check existing builds. The workflow has read-only repository access and only uploads build evidence. Its working copy is temporary. Until new pins are saved to the repository, the next scheduled run can repeat the build.
+Run `python3 tools/verify_release.py` before pushing a release. The [published file check](.github/workflows/release.yml) also runs on pull requests and pushes that change either deployment file. It verifies the release and module signatures with the pinned public key, compares the embedded files and scripts with source, and checks the target metadata, module hashes and identity. No private key is needed. The full build archives the Standard and Experimental reports under **build-evidence**.
+
+The [build workflow](.github/workflows/verify.yml) checks every six hours. Upstream driver checks run separately so a new vendor release can be flagged while a compatible pinned driver builds for new kernels. A new public release triggers a trial build, packaging with a disposable key and simulated boot tests. Pushes and manual runs also check existing builds. The workflow has read-only repository access and only uploads build evidence. Its working copy is temporary. Until new pins are saved to the repository, the next scheduled run can repeat the build.
 
 A maintainer reviews target changes and signs the plugin and catalog separately. The live update paths are `catalog.json` and `unraid-rtl8127.plg` on the default branch. Versioned assets are also available under Releases. Keep release signing keys outside the checkout and build job.
 

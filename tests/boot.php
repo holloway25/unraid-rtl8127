@@ -80,6 +80,8 @@ function boot($os) {
     global $root,$d,$dev;
     @unlink($dev.'/driver');
     @unlink($d->run.'/active');
+    @unlink($d->run.'/attempted');
+    @unlink($d->run.'/fallback');
     $d->release=obj(read("$root/images.json"))[$os];
     save("$root/etc/unraid-version",'version="'.$os.'"');
     copy("$root/$os.bzimage","$root/boot/bzimage");
@@ -206,6 +208,62 @@ if ($experiments) {
     reject(fn()=>$d->stage(json_encode(['records'=>[$record]])),'Experimental cannot enter Standard feed');
     reject(fn()=>$d->decode($b,2),'Standard cannot impersonate Experimental');
     reject(fn()=>$d->selectExperimental('keep'),'Cannot keep a driver before trying it');
+    foreach (['once','enable'] as $request) {
+        foreach (['bound','reserved','wrong-build','missing-plugin'] as $reason) {
+            $d->selectExperimental($request);
+            boot('7.4.1');
+            save("$root/boot/unraidsafemode",'1');
+            reject(fn()=>$d->onAdd($slot),"Safe Mode leaves $request untouched");
+            unlink("$root/boot/unraidsafemode");
+            $d->onAdd('0000:01:00.0');
+            ok(is_file($choice) && !file_exists($d->run.'/attempted'),'Unrelated event and Safe Mode preserve the selection');
+            $plg="$root/boot/config/plugins/unraid-rtl8127.plg";
+            if ($reason==='missing-plugin') unlink($plg);
+            if ($reason==='bound') symlink('mock/r8169',"$dev/driver");
+            if ($reason==='reserved') save("$dev/driver_override","vfio-pci\n");
+            if ($reason==='wrong-build') copy("$root/7.4.0.notes","$root/sys/kernel/notes");
+            $before=count($d->loaded);
+            reject(fn()=>$d->onAdd($slot),"$request rejected during preflight ($reason)");
+            @unlink("$dev/driver");
+            if ($reason==='missing-plugin') save($plg,'test');
+            save("$dev/driver_override","\n");
+            copy("$root/7.4.1.notes","$root/sys/kernel/notes");
+            $d->onAdd($slot);
+            ok(!is_file($choice) && count($d->loaded)===$before && is_file($d->run.'/error'),
+               "$request expired, duplicate event ignored ($reason)");
+            boot('7.4.1');
+            $d->onAdd($slot);
+            ok(!isset($d->active()[5]) && !is_file($choice),"No unexpected $request on later boot ($reason)");
+        }
+    }
+    $confirmPath=$d->base.'/confirmed';
+    $confirmRecord=read($confirmPath);
+    unlink($confirmPath);
+    ok(str_contains($d->status(),'awaiting confirmation'),'Legacy package history does not imply link confirmation');
+    reject(fn()=>$d->selectExperimental('enable'),'Legacy Standard confirmation requires a fresh link check');
+    $d->confirm();
+    ok($d->confirmed($id,$revB,$d->active()[4]) && obj(read($confirmPath))['slot']===$slot,'Reconfirming the same revision records the exact adapter and module');
+    $otherHash=obj($confirmRecord);
+    $otherHash['images'][$id][$revB]=str_repeat('0',64);
+    save($confirmPath,json_encode($otherHash));
+    reject(fn()=>$d->selectExperimental('once'),'A different module hash cannot inherit a link check');
+    $d->confirm();
+    $original=$slot;
+    foreach (['0000:05:00.0',$original] as $moved) {
+        $d->configure('off');
+        boot('7.4.1');
+        $destination=dirname($dev).'/'.$moved;
+        check(rename($dev,$destination),'Cannot relocate fixture');
+        $dev=$destination;
+        $slot=$moved;
+        $d->configure($slot);
+        $d->onAdd($slot);
+        ok(str_contains($d->status(),'awaiting confirmation') && $d->state($id)===$good,
+           'Changing adapter keeps cached revision history without link approval');
+        reject(fn()=>$d->selectExperimental('enable'),'A moved adapter must confirm Standard first');
+        $d->confirm();
+        ok(str_contains($d->status(),"rev $revB / confirmed"),'New adapter confirmation accepted');
+    }
     reject(fn()=>$d->selectExperimental('unknown'),'Invalid Experimental action rejected');
     save("$dev/net/eth5/carrier","0");
     reject(fn()=>$d->selectExperimental('enable'),'Direct enable requires the working Standard link');
@@ -260,6 +318,16 @@ if ($experiments) {
     boot('7.4.1');
     $d->early($slot);
     ok(isset($d->active()[5]) && is_file($choice),'Keep Experimental persists for the exact image');
+    boot('7.4.1');
+    save("$dev/driver_override","vfio-pci\n");
+    reject(fn()=>$d->onAdd($slot),'Kept selection respects an existing reservation');
+    save("$dev/driver_override","\n");
+    ok(is_file($choice),'Kept selection survives preflight failure');
+    boot('7.4.1');
+    unlink($confirmPath);
+    $d->onAdd($slot);
+    ok(isset($d->active()[5]),'Previously kept exact selection survives a legacy upgrade');
+    save($confirmPath,$confirmRecord);
     $d->standard();
     boot('7.4.1');
     $d->early($slot);
@@ -340,6 +408,46 @@ save($module,$moduleBytes);
 save($d->run.'/active',$active);
 $d->reply=$all;
 ok($d->stage($all)===0 && $d->current()[0]['revision']===$next,'Older catalog cannot downgrade a signed revision');
+$statePath=$d->base."/cache/$id/state";
+$originalState=read($statePath);
+boot('7.4.1');
+$lowSpace=true;
+$d->early($slot);
+$lowSpace=false;
+ok($d->active()[2]===$revB && read($statePath)===$originalState &&
+   str_contains($d->status(),"Using verified Standard revision $revB") && str_contains($d->status(),'Low space'),
+   'Low boot space after staging selects the verified fallback and reports the reason');
+ok($d->current()[0]['revision']===$next,'Replacement stays staged after storage recovery');
+boot('7.4.1');
+$d->early($slot);
+$d->stage(read($root.'/later.json'));
+$later=$next+1;
+$laterPath=dirname($path).'/'.sprintf('%09d.json',$later);
+ok(is_file($laterPath) && $d->current()[0]['revision']===$revB &&
+   $d->state($id)['trial']===$next && str_contains($d->status(),'Recovery boot required'),
+   'Newer revision stays cached behind the recovery barrier');
+boot('7.4.1');
+$d->registerInterface=false;
+unlink("$dev/net/eth5/carrier");
+if (is_file("$dev/net/eth5/speed")) unlink("$dev/net/eth5/speed");
+rmdir("$dev/net/eth5");
+reject(fn()=>$d->early($slot),'Failed fallback probe cannot complete recovery');
+ok($d->current()[0]['revision']===$revB && $d->state($id)['trial']===$next,
+   'Failed recovery cannot release an untested update');
+$d->registerInterface=true;
+boot('7.4.1');
+$d->early($slot);
+ok($d->active()[2]===$revB && $d->state($id)['trial']===$next,
+   'Recovery boots the verified confirmed driver without replacing the trial marker');
+ok($d->current()[0]['revision']===$later && str_contains($d->status(),'Recovery boot completed'),
+   'Only completed recovery allows a later revision');
+reject(fn()=>$d->retry(),'Cannot retry an older trial over a newer queued revision');
+boot('7.4.1');
+$d->early($slot);
+ok($d->active()[2]===$later && $d->state($id)['trial']===$later && $d->current()[0]['revision']===$revB,
+   'New revision gets a fresh recovery barrier');
+unlink($laterPath);
+save($statePath,$originalState);
 boot('7.4.1');
 $d->early($slot);
 ok(end($d->loaded)[1]===$next,'New revision is tried on reboot');

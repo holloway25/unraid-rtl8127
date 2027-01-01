@@ -74,6 +74,9 @@ jobs:
           path: |
             build/*/build.log
             build/*/imports8127.tsv
+            build/trial/*/build.log
+            build/trial/*/imports8127.tsv
+            build/trial/*/target.json
             targets/*/*.json
             targets/*/inputs8127.sha256
             dist/tests.log

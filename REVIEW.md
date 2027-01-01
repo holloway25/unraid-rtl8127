@@ -1,4 +1,19 @@
-# Release review for 2027.01.01b
+# Release review for 2027.01.01c
+
+The four Standard and four Experimental modules are byte-for-byte unchanged from 2027.01.01b. This update changes the loader, settings, release checks and build evidence.
+
+| Finding | Change and regression coverage |
+| --- | --- |
+| P2-01 | A new Experimental request expires on the first normal event for the selected address. Both activation modes were tested against an occupied or reserved device, a mismatched kernel build and a missing installer. Duplicate events, Safe Mode, unrelated devices and previously kept selections are covered. |
+| P2-02 | The next matching boot must register a verified fallback before a later revision can run. Tests stage revision 3 over an unconfirmed revision 2, fail a recovery probe, then recover on revision 1. A separate recovery record keeps the failed revision blocked. |
+| P3-01 | Standard link approval follows the selected PCI address, boot image, revision and module hash. Changing the selected address clears the old approvals while preserving boot packages. Tests cover moving the adapter, moving it back, a changed module hash and earlier installations without adapter records. |
+| P3-02 | If the trial record cannot be written after staging, the loader verifies the fallback against the running kernel and build ID. The simulated low-space boot retains the storage reserve and reports its choice. |
+| P4-01 | A separate workflow validates the checked-in installer and catalog against the pinned public key, source files and target metadata. Six negative tests cover signatures, manifest drift, catalog mismatch, source changes, module pins and altered signed bodies. |
+| P5-01 | The build evidence includes each Experimental build log, import report and target record alongside Standard reports. |
+
+The package and simulated boot suite passed 190 checks. Test doubles cover device discovery and binding. Registering an interface does not prove external connectivity. A physical card, VLANs and recovery under real traffic still need validation.
+
+## Direct enable release 2027.01.01b
 
 Direct enable and the one-boot trial both require a confirmed Standard fallback with a live link. The loader clears a new request before binding the device. Only direct enable saves a persistent selection after registering one interface. This check cannot establish VLAN, management or physical link health. Previously kept selections continue to work.
 
