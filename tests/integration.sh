@@ -30,6 +30,9 @@ tail -c +"$offset" "$input/bzroot" | zstd -dc | bwrap --unshare-all --ro-bind /u
 unsquashfs -processors 4 -no-progress -no-xattrs -d "$d/root/usr" "$input/bzmodules" bin sbin lib64 local/emhttp local/sbin share/zoneinfo >"$d/log"
 mkdir -p "$d/root"/{boot/config/plugins,boot/config/plugins-removed,run,tmp/plugins,proc,dev,sys,var/log/plugins,var/local/emhttp}
 cp tests/listing.php tests/selector.php "$d/root/tmp/"
+if [[ -n ${PREVIOUS_EXPERIMENTAL:-} && $2 != catalog ]]; then
+    cp "$PREVIOUS_EXPERIMENTAL" "$d/root/tmp/previous-experimental.json"
+fi
 cp "$input/bzimage" "$d/root/boot/bzimage"
 cp "$dist/unraid-rtl8127.plg" "$d/root/tmp/"
 mkdir -p "$d/root/tmp/old"
@@ -59,6 +62,7 @@ $test->onAdd($slot);
 check(!file_exists($test->run.'/error') && $test->active()[0]===$slot,'Repeated scan failed');
 check(trim(read("$dev/driver_override"))==='r8127','Lost reservation');
 $test->confirm();
+save('/tmp/confirmed-revision',(string)$test->active()[2]);
 $trials=obj(read($test->base.'/experimental.json'));
 if ($trials) {
     $standard=$test->active();
@@ -220,6 +224,17 @@ if [[ $MODE != catalog ]]; then
   mv /var/log/plugins/unraid-rtl8127.plg /tmp/registered
   php /tmp/probe.php
   php /tmp/selector.php
+  base=/boot/config/plugins/unraid-rtl8127
+  image=$(sha256sum /boot/bzimage | cut -d" " -f1)
+  # Read the confirmed revision from the simulated, verified Standard boot.
+  revision=$(cat /tmp/confirmed-revision)
+  package="$base/cache/$image/$(printf "%09d.json" "$revision")"
+  cp "$base/cache/$image/state" /tmp/initial-state
+  mv "$package" /tmp/confirmed-copy
+  php "$base/driver.php" restore /tmp/catalog.json "$image" "$revision" | grep "package restored"
+  cmp "$package" /tmp/confirmed-copy
+  cmp "$base/cache/$image/state" /tmp/initial-state
+  echo "PASS offline signed package restore preserves recovery history"
   mv /tmp/registered /var/log/plugins/unraid-rtl8127.plg
 fi
 

@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.01d** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.01e** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -23,6 +23,8 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 
 **Standard** is the default and uses the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
+**Upgrading from 2027.01.01d?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
+
 **Upgrading from Experimental revision 3?** Revision 4 changes the Experimental package hash. The next normal boot uses Standard. Verify the link, confirm Standard if needed and select revision 4 explicitly. An existing choice only persists for the same adapter address, boot image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
 
 In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapter, restart manually and verify the Standard link and VLANs. Choose **Confirm working link** to establish a fallback. Under **Driver selection**, acknowledge console access and choose how to use Experimental.
@@ -36,9 +38,11 @@ In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapt
 
 Restart manually when ready. No button changes the running driver. If the first direct activation fails during binding, restart to use Standard. A registered interface alone cannot prove connectivity. If the link fails after activation, use the independent management connection to select Standard, or follow the [console recovery steps](#local-bench-trial).
 
-The first normal boot event for the selected adapter consumes a new request, even if the device is busy or the kernel does not match. Safe Mode and unrelated events leave the request in place. A changed PCI address requires fresh confirmation. The plugin retains cached packages for rollback.
+The first normal boot event for the selected adapter tries to consume a new request, even if the device is busy or the kernel does not match. If removal fails, the loader rejects Experimental for that boot and continues with verified Standard when possible. Duplicate device events cannot repeat the attempt. Safe Mode and unrelated events leave the request in place. A changed PCI address requires fresh confirmation. The plugin retains cached packages for rollback.
 
-A different boot image, a changed Standard revision or a mismatched trial package invalidates the choice when evaluated. The normal update catalog contains only Standard records. Experimental packages ship in the plugin itself. A new kernel can receive Standard support before a matching Experimental build is reviewed.
+**If Settings reports cancellation pending**, repair boot storage before restarting. Choose **Use Standard on next boot** or **Check for drivers** and verify the warning has cleared. Installation and scheduled checks also retry cleanup, even when the network is down. If boot storage will accept neither removal nor replacement, the old request can survive a power cycle. The per-boot block lasts only until restart.
+
+A different boot image, a changed Standard revision or a mismatched trial package invalidates the choice when evaluated. If a newer Experimental build replaces a running one-boot trial, **Keep Experimental** disappears. Return to Standard and select the new version separately. The normal update catalog contains only Standard records. Experimental packages ship in the plugin itself. A new kernel can receive Standard support before a matching Experimental build is reviewed.
 
 ## RTL8127ATF SFP+ focus
 
@@ -53,6 +57,8 @@ For example, a current link of **Gen 3 x1** with a **Gen 4 x1** card maximum pro
 ## Finding new kernels
 
 The watcher checks the [public release index](https://releases.unraid.net/json?includePublic=1), the [Next updater](https://releases.unraid.net/os?branch=next) and the [USB Creator list](https://releases.unraid.net/usb-creator). It considers 7.4 stable releases, betas and RCs. These queries need no server identity or licence. RCs may appear in the index without a usable download link.
+
+If a Next checksum lookup times out, that release stays pending for another scan. Independent USB Creator entries continue through verification. A conflicting digest or unpublished archive still fails validation.
 
 The Next updater supplied the current RC checksum. USB Creator also listed the superseded RC. A USB Creator link contains an identifier that differs from the archive checksum. The builder measures the downloaded ZIP and looks up its SHA-256 with Unraid. The returned record must be public and published, with the same version, location, filename, byte size and digest. Verification precedes extraction. A release without a public download stays pending.
 
@@ -71,6 +77,23 @@ Beta coverage was tested with simulated Next and USB Creator entries. The live f
 5. After staging a normal OS update, reload status. It rechecks the actual next image and previous image. A missing package means postpone the reboot. The status is advisory. Test deferral, offline upgrade and rollback in both directions before wider use.
 
 **Recovery** — Boot Unraid Safe Mode from the console to skip the loader. Alternatively remove only `/boot/config/plugins/unraid-rtl8127/slot` from the boot storage while offline. Disabling or removing the plugin leaves the running driver alone. Removal clears the plugin's own rule, schedule and settings page and retains its inactive driver cache. Use the stock rollback process if the OS itself must be rolled back.
+
+## Offline recovery
+
+If a verified Standard fallback is missing or damaged, the plugin blocks an unconfirmed replacement unless another verified, previously confirmed fallback is available. **Check for drivers** can restore a revision that is still listed. When only a newer revision is listed, use a matching historical catalog.
+
+1. In **Settings → Realtek RTL8127 Driver**, copy the full 64-character image hash and required **Standard** revision from the restore message. The image hash identifies the exact boot image. The revision is a number such as 1, independent of the plugin date.
+2. On a connected machine, download the **catalog.json** asset from a [release containing that Standard revision](https://github.com/holloway25/unraid-rtl8127/releases). For Standard revision 1 on the four images in this release, use [this catalog](https://github.com/holloway25/unraid-rtl8127/releases/download/2027.01.01d/catalog.json). Transfer it to the Unraid host as /tmp/catalog.json using independent management or removable media. Leave the installed plugin and cache history in place.
+3. With plugin 2027.01.01e or later installed, run the following at the Unraid console. Replace IMAGE_SHA256 and REVISION with the values from Settings.
+
+    ~~~sh
+    php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php restore /tmp/catalog.json IMAGE_SHA256 REVISION
+    php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php status
+    ~~~
+
+4. Check the verified boot choice and recovery access before any manual restart. The restore command verifies signed package records and imports only the confirmed Standard revision for that image. It leaves the running driver, other images and failed-revision history unchanged. If the catalog lacks that revision, select a different historical release. Never edit the state file to bypass recovery.
+
+After a failed Standard replacement, boot the verified fallback and check the link. **Confirm working link** permits selection of a matching Experimental package again. The failed Standard revision stays blocked until an explicit retry or successful later Standard update.
 
 ## Restart notifications
 
@@ -101,7 +124,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01d --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01e --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 

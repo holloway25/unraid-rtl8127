@@ -64,13 +64,21 @@ def available(fetch=get):
     latest=channel(NEXT,{})
     v=latest.get('version','')
     if OS.fullmatch(v) and '-' in v and latest.get('isEligible') is True:
-        r=lookup(v,latest['sha256'],fetch)
+        digest=latest['sha256']
         previous=rows.get(v,{})
-        check(previous.get('sha256') in (None,r['sha256']) and previous.get('public') is not False
+        check(previous.get('sha256') in (None,digest) and previous.get('public') is not False
               and previous.get('published') is not False,'Updater and feed disagree')
-        if previous.get('url'):
-            check(location(v,previous['url'])==location(v,r['url']),'Updater location differs from feed')
-        rows[v]=dict(r,origin='Next')
+        try:
+            r=lookup(v,digest,fetch)
+        except (OSError,subprocess.CalledProcessError):
+            # Keep the advertised digest for conflict checks, including pinned
+            # versions. USB metadata cannot substitute for this confirmation.
+            warnings.warn('Unavailable Next checksum lookup for '+v+' (retry on next scan)')
+            rows[v]=dict(previous,version=v,sha256=digest,origin='Next',lookup_pending=True)
+        else:
+            if previous.get('url'):
+                check(location(v,previous['url'])==location(v,r['url']),'Updater location differs from feed')
+            rows[v]=dict(r,origin='Next')
     for item in usb_rows(channel(USB,{'os_list':[]})['os_list']):
         v=item.get('name','').removeprefix('Unraid ')
         if not OS.fullmatch(v): continue

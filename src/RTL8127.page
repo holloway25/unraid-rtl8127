@@ -54,9 +54,12 @@ $rtlTesting=false;
 $rtlChoiceError='';
 try {
     \RTL8127\check($rtl->slot() && is_file($rtl->run.'/active'),'Enable and confirm Standard on a test adapter before trying Experimental.');
-    $rtlTesting=isset($rtl->active()[5]);
+    $rtlActive=$rtl->active();
+    $rtlTesting=isset($rtlActive[5]);
     $rtl->loaderReady();
-    $rtl->experimental($rtl->current()[0]);
+    [$rtlStandard]=$rtl->current();
+    [$rtlTrial]=$rtl->experimental($rtlStandard);
+    $rtl->checkActiveChoice($rtlActive,$rtlTesting ? $rtlTrial : $rtlStandard,$rtlTesting);
 } catch (\Throwable $err) { $rtlChoiceError=$err->getMessage(); }
 ?>
 <div style="max-width:860px;padding:1em">
@@ -78,7 +81,7 @@ try {
 <button type="button" disabled>Try Experimental for one boot</button>
 <button type="button" disabled>Enable Experimental</button>
 <?php else: ?>
-<p>Experimental has no hardware validation. Use a spare system with separate console access. A failed first attempt expires, even if the adapter is busy.</p>
+<p>Experimental has no hardware validation. Use a spare system with separate console access. A failed first attempt normally expires. If cancellation fails, repair boot storage and select Standard before restarting.</p>
 <?php if ($rtlTesting): ?>
 <p>Standard will return at the next restart unless you keep Experimental.</p>
 <label><input type="checkbox" name="trial_ack" value="yes"> I have verified the Experimental link and management access.</label><br>

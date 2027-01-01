@@ -1,4 +1,18 @@
-# Release review for 2027.01.01d
+# Release review for 2027.01.01e
+
+This plugin update preserves all four Standard and four Experimental package records from 2027.01.01d. Standard remains the default. Physical adapter testing is pending.
+
+| Finding | Change and regression coverage |
+| --- | --- |
+| P2-01 | Failed cancellation rejects the pending activation and allows verified Standard to load. Both activation modes were tested with failed removal, failed replacement, duplicate events and cleanup after storage recovery. An unwritable boot device can retain the original request across a restart. |
+| P3-01 | The repair message identifies the boot image and revision. [Offline recovery](README.md#offline-recovery) restores only a previously confirmed signed Standard record. Tests include missing and damaged files, a newer-only catalog, wrong images, bad signatures and preserved history. |
+| P4-01 | Explicit confirmation of a recovered Standard link restores access to matching Experimental builds. The failed Standard revision remains blocked after the trial expires. |
+| P4-02 | Settings, status and the backend check the active image, revision and module hash. Tests exercise an upgrade during a one-boot trial with signed revision 3 and 4 packages. |
+| P4-03 | Transport errors in the secondary Next checksum lookup defer that release and leave unrelated USB Creator discovery running. Conflicts, invalid digests and unpublished archives still fail validation. |
+
+Local tests passed 252 package and simulated boot checks, 125 Standard-only checks, 20 discovery and download checks, and six negative release tests. Four isolated Unraid userspaces exercised the plugin update and recovery paths. Driver loading was simulated.
+
+## Release review for 2027.01.01d
 
 Standard remains the default. All four signed Standard records match 2027.01.01c. [Experimental revision 4](trial/README.md) changes speed setup and retry, module detection, pause settings and Energy Efficient Ethernet reporting. Previous Experimental selections are tied to the old module hash and revert to Standard at the next normal boot. Loading remains disabled on a new installation.
 

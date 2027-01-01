@@ -139,6 +139,37 @@ class Driver {
         foreach ($writes as $path=>$data) save($path,$data);
         return count($writes);
     }
+    function repairHint(string $id,int $revision): string {
+        return "Restore signed Standard revision $revision for image $id from a matching historical catalog. See Offline recovery in the plugin guide.";
+    }
+    function cachedStandard(string $id,int $revision): array {
+        $file=$this->base."/cache/$id/".sprintf('%09d.json',$revision);
+        $r=$this->decode(obj(read($file)));
+        check($r['image']===$id && $r['revision']===$revision,'Wrong cached image or revision');
+        return $r;
+    }
+    // Import only the previously confirmed Standard record. Do not install the
+    // older plugin, import other records, or change the recovery history.
+    function restore(string $catalog,string $id,int $revision): int {
+        check($revision>0 && ($this->state($id)['good']??0)===$revision,
+              'Restore requires the confirmed image and revision');
+        $size=@filesize($catalog);
+        check(is_file($catalog) && $size!==false && $size<=16777216,'Missing or oversized recovery catalog');
+        $entries=obj(read($catalog))['records']??null;
+        check(is_array($entries) && array_is_list($entries),'Invalid recovery catalog');
+        $found=null;
+        foreach ($entries as $entry) {
+            $r=$this->decode($entry);
+            if ($r['image']!==$id || $r['revision']!==$revision) continue;
+            check($found===null,'Duplicate recovery record');
+            $expected=$this->confirmations()[$id][$revision]??null;
+            check($expected===null || $expected===$r['sha256'],'Recovery module differs from the confirmed driver');
+            $this->unpack($r);
+            $found=$entry;
+        }
+        check($found!==null,$this->repairHint($id,$revision));
+        return $this->stage(json_encode(['records'=>[$found]],JSON_THROW_ON_ERROR));
+    }
     function fetch(): string {
         return run(['/usr/bin/curl','-q','-fsS','--proto','=https','--connect-timeout','5','--max-time','40','--max-filesize','16777216',URL],16777216);
     }
@@ -206,11 +237,20 @@ class Driver {
         }
     }
     function refresh(): string {
+        // Local cleanup must also run when the network is unavailable.
+        $this->retryCancellation();
         try {
             $json=$this->fetch();
             $n=$this->stage($json);
             $this->notifyRestart();
             $msg="$n new or repaired packages";
+            foreach (obj($json)['records'] as $entry) {
+                $id=$this->decode($entry)['image'];
+                $good=$this->state($id)['good']??0;
+                if (!$good) continue;
+                try { $this->cachedStandard($id,$good); }
+                catch (\Throwable) { $msg.=". ".$this->repairHint($id,$good); }
+            }
             return $json;
         } catch (\Throwable $e) {
             $msg='Refresh failed. '.$e->getMessage();
@@ -273,8 +313,11 @@ class Driver {
     function recoveryToken(array $state): string {
         return json_encode([$this->slot(),$state['good'],$state['trial']],JSON_THROW_ON_ERROR);
     }
-    function recovered(string $id,array $state): bool {
-        return isset($state['trial']) && @file_get_contents($this->base.'/recovered/'.$id)===$this->recoveryToken($state);
+    function recovered(string $id,array $state,bool $requireConfirmation=false): bool {
+        if (!isset($state['trial'])) return false;
+        $token=$this->recoveryToken($state);
+        $saved=@file_get_contents($this->base.'/recovered/'.$id);
+        return $saved===$token."\nconfirmed" || (!$requireConfirmation && $saved===$token);
     }
     function resetRecovery(string $id): void {
         $path=$this->base.'/recovered/'.$id;
@@ -319,6 +362,7 @@ class Driver {
                 return [$r,$this->unpack($r)];
             } catch (\Throwable $e) { $reason=$e->getMessage(); }
         }
+        if ($good && $reason!=='Running kernel mismatch') $reason.='. '.$this->repairHint($id,$good);
         throw new \RuntimeException($reason);
     }
     function bootImage(): string {
@@ -355,7 +399,12 @@ class Driver {
     function experimental(array $standard,bool $legacyKeep=false): array {
         $id=$standard['image'];
         $state=$this->state($id);
-        check(($state['good']??0)===$standard['revision'] && !isset($state['trial']) &&
+        if (isset($state['trial'])) {
+            check($this->recovered($id,$state),'Boot the working Standard fallback before trying Experimental');
+            check($this->recovered($id,$state,true),'Confirm the recovered Standard link before trying Experimental');
+            $legacyKeep=false;
+        }
+        check(($state['good']??0)===$standard['revision'] &&
               ($legacyKeep || $this->confirmed($id,$standard['revision'],$standard['sha256'])),
               'Confirm a working Standard driver for this adapter and image first');
         $entry=obj(read($this->base.'/experimental.json'))[$id]??null;
@@ -370,22 +419,54 @@ class Driver {
     }
     function standard(): void {
         $path=$this->base.'/selection';
-        if (file_exists($path) || is_link($path)) check(unlink($path),'Cannot clear Experimental selection');
+        if (file_exists($path) || is_link($path)) check(@unlink($path),'Cannot clear Experimental selection');
+        @unlink($this->run.'/cancel-pending');
+    }
+    function cancellationFailed(): void {
+        $path=$this->base.'/selection';
+        // A replacement may still succeed when unlink is denied. An empty
+        // selection cannot authorise a later boot to load Experimental.
+        try { save($path,'[]'); }
+        catch (\Throwable) {}
+        $hash=@hash_file('sha256',$path);
+        try { save($this->run.'/cancel-pending',$hash ?: 'unreadable'); }
+        catch (\Throwable) {}
+        $this->fallbackNotice('Cannot clear Experimental selection. Using Standard for this boot.');
+    }
+    function retryCancellation(): void {
+        $marker=$this->run.'/cancel-pending';
+        if (!is_file($marker)) return;
+        $path=$this->base.'/selection';
+        // A later, deliberate selection must not be removed by this retry.
+        $hash=@hash_file('sha256',$path);
+        if ($hash===false && is_file($path)) return;
+        if ($hash!==false && $hash!==@file_get_contents($marker)) {
+            @unlink($marker);
+            return;
+        }
+        try { $this->standard(); }
+        catch (\Throwable) { return; }
+        $this->fallbackNotice('Experimental selection cleared after storage recovery. Standard selected.');
+    }
+    function checkActiveChoice(array $active,array $expected,bool $keep): void {
+        check($active[1]===$expected['image'] && $active[2]===$expected['revision'] &&
+              $active[4]===$expected['sha256'] && isset($active[5])===$keep,
+              $keep ? 'The running Experimental package has been replaced. Standard will return at the next boot. Select the new Experimental revision separately.'
+                    : 'Running driver does not match the requested action');
     }
     function selectExperimental(string $mode): void {
         check(in_array($mode,['once','enable','keep'],true),'Invalid Experimental mode');
         $keep=$mode==='keep';
         $this->loaderReady();
         $active=$this->active();
-        [$slot,$id,$rev,,$hash]=$active;
+        [$slot,$id]=$active;
         $net=glob($this->target($slot).'/net/*/carrier')?:[];
         check(count($net)===1 && trim(read($net[0]))==='1','Check the active link first');
         [$standard]=$this->current();
         [$trial]=$this->experimental($standard);
-        $expected=$keep ? $trial : $standard;
-        check($id===$expected['image'] && $rev===$expected['revision'] && $hash===$expected['sha256']
-              && isset($active[5])===$keep,'Running driver does not match the requested action');
+        $this->checkActiveChoice($active,$keep ? $trial : $standard,$keep);
         save($this->base.'/selection',json_encode([$slot,$id,$trial['sha256'],$mode]));
+        @unlink($this->run.'/cancel-pending');
     }
     function takeSelection(): ?array {
         $path=$this->base.'/selection';
@@ -395,8 +476,12 @@ class Driver {
         if (($selection[3]??null)!=='keep') {
             // Spend the request before checking ownership, availability or the
             // kernel. A second udev add must not retry this boot attempt.
+            save($this->run.'/attempted','1');
             try { $this->standard(); }
-            finally { save($this->run.'/attempted','1'); }
+            catch (\Throwable) {
+                $this->cancellationFailed();
+                return null;
+            }
         }
         return $selection;
     }
@@ -418,7 +503,11 @@ class Driver {
             $this->loaderReady();
             return $this->selectedTrial($standard,$selection);
         } catch (\Throwable $e) {
-            try { $this->standard(); } catch (\Throwable) {}
+            try { $this->standard(); }
+            catch (\Throwable) {
+                $this->cancellationFailed();
+                return [$standard,$ko,null];
+            }
             $this->fallbackNotice('Using Standard. '.$e->getMessage());
             return [$standard,$ko,null];
         }
@@ -554,6 +643,10 @@ class Driver {
             save($this->base."/cache/$id/state",json_encode(['good'=>$rev,'previous'=>$previous]));
         }
         $this->remember($slot,$id,$rev,$hash);
+        if (($state['good']??0)===$rev && $this->recovered($id,$state)) {
+            // Link confirmation must not release the failed Standard revision.
+            save($this->base.'/recovered/'.$id,$this->recoveryToken($state)."\nconfirmed");
+        }
     }
     function retryTarget(): array {
         $this->loaderReady();
@@ -622,7 +715,10 @@ class Driver {
         $devices=$this->devices();
         $lines=['Running kernel  '.$this->kernel(),'Selected PCI device  '.($this->slot()?:'disabled'),
                 'Detected candidates  '.(implode(', ',array_keys($devices))?:'none')];
-        if (!is_file($this->base.'/selection')) $lines[]='Driver choice  Standard';
+        $pendingCancel=is_file($this->run.'/cancel-pending');
+        if ($pendingCancel)
+            $lines[]='Experimental cancellation pending. Repair boot storage and select Standard before restarting. The saved request may still run on a future boot.';
+        elseif (!is_file($this->base.'/selection')) $lines[]='Driver choice  Standard';
         foreach ($devices as $addr=>$device) {
             if ($device==='0x8127') array_push($lines,...$this->adapterStatus($addr));
         }
@@ -641,7 +737,7 @@ class Driver {
             try {
                 $id=sha($p);
                 [$r]=$this->choose($id);
-                if ($p===($branch??null) && is_file($this->base.'/selection')) {
+                if (!$pendingCancel && $p===($branch??null) && is_file($this->base.'/selection')) {
                     try {
                         [$r,,$mode]=$this->selectedTrial($r,obj(read($this->base.'/selection')));
                         $lines[]='Driver choice  Experimental '.match ($mode) {
@@ -658,7 +754,7 @@ class Driver {
                         ($this->recovered($id,$state)?'Recovery boot completed.':'Recovery boot required before another update.');
                 }
                 if (isset($state['good']) && $r['revision']<$state['good'])
-                    $lines[]='Confirmed package unavailable. Using the previously confirmed revision. Refresh the driver cache.';
+                    $lines[]='Using the previously confirmed revision. '.$this->repairHint($id,$state['good']);
             } catch (\Throwable $e) { $lines[]="$label  ".$e->getMessage(); }
         }
         if ($this->slot()) {
@@ -674,7 +770,13 @@ class Driver {
                            $this->confirmed($image,$rev,$active[4]);
                 if (isset($active[5])) {
                     $lines[]="Loaded at boot  $slot / $kernel / Experimental rev $rev";
-                    if (!is_file($this->base.'/selection')) $lines[]='Standard will resume at the next boot unless you keep Experimental.';
+                    if (!is_file($this->base.'/selection')) {
+                        try {
+                            [$trial]=$this->experimental($this->current()[0]);
+                            $this->checkActiveChoice($active,$trial,true);
+                            $lines[]='Standard will resume at the next boot unless you keep Experimental.';
+                        } catch (\Throwable $e) { $lines[]=$e->getMessage(); }
+                    }
                 } else $lines[]="Loaded at boot  $slot / $kernel / rev $rev / ".($confirmed?'confirmed':'awaiting confirmation');
                 if (isset($state['trial']) && $rev===$state['good']) {
                     try { $this->retryTarget(); $canRetry=true; }
@@ -698,6 +800,7 @@ function main(array $argv): void {
     switch ($action) {
         case 'install':
             check(preg_match(OS_VERSION,read('/etc/unraid-version')),'Requires Unraid 7.4');
+            $d->retryCancellation();
             $seed=read(APP.'/seed.json');
             $d->stage($seed);
             $trials=obj($seed)['experimental']??[];
@@ -732,6 +835,12 @@ function main(array $argv): void {
         case 'enable': $d->configure($argv[2]??''); break;
         case 'disable': $d->configure('off'); break;
         case 'confirm': $d->confirm(); break;
+        case 'restore':
+            check(count($argv)===5 && preg_match('/\A[1-9][0-9]{0,8}\z/',$argv[4]),
+                  'Usage: restore /path/to/catalog.json IMAGE_SHA256 REVISION');
+            $n=$d->restore($argv[2],$argv[3],(int)$argv[4]);
+            echo $n ? "Confirmed Standard package restored.\n" : "Confirmed Standard package already present.\n";
+            break;
         case 'retry': $d->retry(); break;
         case 'remove':
             $d->configure('off');

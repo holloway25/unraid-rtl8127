@@ -52,7 +52,7 @@ def plan(rows, known):
         if v in pinned:
             check(not digest or digest==pinned[v], 'Previously verified archive changed: '+v)
             continue
-        if (not row.get('url') or (not digest and not row.get('needs_lookup')) or
+        if (row.get('lookup_pending') or not row.get('url') or (not digest and not row.get('needs_lookup')) or
             any(row.get(k) is False for k in ('downloadable','public','published'))):
             waiting.append(v)
             continue

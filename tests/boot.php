@@ -3,6 +3,10 @@
 declare(strict_types=1);
 namespace RTL8127;
 require $argv[1].'/driver.php';
+function unlink(string $path): bool {
+    if (($GLOBALS['cannotDeleteChoice']??false) && str_ends_with($path,'/selection')) return false;
+    return \unlink($path);
+}
 function disk_free_space(string $dir): float|false {
     if (($GLOBALS['lowSpace']??false) && str_contains($dir,'/boot/')) return 1024;
     return \disk_free_space($dir);
@@ -82,6 +86,7 @@ function boot($os) {
     @unlink($d->run.'/active');
     @unlink($d->run.'/attempted');
     @unlink($d->run.'/fallback');
+    @unlink($d->run.'/cancel-pending');
     $d->release=obj(read("$root/images.json"))[$os];
     save("$root/etc/unraid-version",'version="'.$os.'"');
     copy("$root/$os.bzimage","$root/boot/bzimage");
@@ -205,6 +210,44 @@ if ($experiments) {
     $good=$d->state($id);
     $record=$experiments[$id];
     $trial=$d->decode($record,2);
+    foreach (['once','enable'] as $request) {
+        foreach ([false,true] as $readOnly) {
+            $d->selectExperimental($request);
+            $savedChoice=read($choice);
+            boot('7.4.1');
+            $cannotDeleteChoice=true;
+            $lowSpace=$readOnly;
+            $d->onAdd($slot);
+            $count=count($d->loaded);
+            $label=$request.($readOnly?' read-only storage':' deletion failure');
+            ok(!isset($d->active()[5]) && $d->active()[2]===$revB && is_file($d->run.'/attempted'),
+                "$label loads verified Standard with a spent boot attempt");
+            ok(read($choice)===($readOnly?$savedChoice:'[]') && str_contains($d->status(),'cancellation pending') &&
+               !str_contains($d->status(),'Driver choice  Experimental'),"$label reports outstanding cleanup");
+            $d->onAdd($slot);
+            ok(count($d->loaded)===$count,"$label duplicate event ignored");
+            $d->retryCancellation();
+            ok(is_file($choice),"$label retained while storage failure persists");
+            $cannotDeleteChoice=$lowSpace=false;
+            $reply=$d->reply;
+            $d->reply='';
+            reject(fn()=>$d->refresh(),"$label cleanup runs even when offline");
+            $d->reply=$reply;
+            ok(!is_file($choice) && !is_file($d->run.'/cancel-pending') && is_file($d->run.'/attempted'),
+                "$label cleanup completed without allowing another attempt");
+            boot('7.4.1');
+            $d->early($slot);
+            ok(!isset($d->active()[5]),"$label writable boot stays Standard");
+        }
+        $d->selectExperimental($request);
+        boot('7.4.1');
+        $cannotDeleteChoice=true;
+        $d->onAdd($slot);
+        $cannotDeleteChoice=false;
+        boot('7.4.1');
+        $d->onAdd($slot);
+        ok(!isset($d->active()[5]) && !is_file($choice),"$request invalidated even if cleanup waited until reboot");
+    }
     foreach (['once','enable','keep'] as $oldMode) {
         save($choice,json_encode([$slot,$id,str_repeat('a',64),$oldMode]));
         boot('7.4.1');
@@ -310,6 +353,25 @@ if ($experiments) {
     boot('7.4.1');
     $d->early($slot);
     ok($d->active()[4]===$trial['sha256'] && !is_file($choice),'One-shot loads the pinned Experimental module and consumes selection');
+    $liveTrial=$d->active();
+    $trialFile=$root.'/lib/modules/'.$d->kernel().'/extra/unraid-rtl8127/r8127.ko';
+    $liveBytes=read($trialFile);
+    foreach (['revision','hash'] as $changed) {
+        $stale=$liveTrial;
+        if ($changed==='revision') $stale[2]--;
+        else {
+            save($trialFile,'previous module');
+            $stale[4]=sha($trialFile);
+        }
+        save($d->run.'/active',json_encode($stale));
+        $status=$d->status();
+        ok(str_contains($status,'Select the new Experimental revision separately') &&
+           !str_contains($status,'unless you keep Experimental'),"Superseded $changed cannot offer Keep");
+        reject(fn()=>$d->selectExperimental('keep'),"Backend rejects superseded $changed");
+        ok(!is_file($choice),"Rejected Keep preserves Standard return for stale $changed");
+        save($trialFile,$liveBytes);
+        save($d->run.'/active',json_encode($liveTrial));
+    }
     reject(fn()=>$d->confirm(),'Standard confirmation blocked during Experimental');
     ok($d->state($id)===$good && $d->pendingRestart()===null,'Trial preserves Standard confirmation history and update alerts');
     boot('7.4.1');
@@ -382,7 +444,24 @@ $d->reply=read($root.'/new.json');
 $d->refresh();
 save($path,'damaged');
 reject(fn()=>$d->current(),'A replacement trial requires an intact working fallback');
-ok($d->stage($all)===1,'Repair the fallback before testing a new revision');
+$history=$d->state($id);
+foreach (['damaged','missing'] as $type) {
+    if ($type==='missing') unlink($path);
+    $d->refresh();
+    $hint="Restore signed Standard revision $revB for image $id";
+    ok(str_contains(read($d->run.'/refresh'),$hint) && str_contains($d->status(),$hint),
+       "A newer-only catalog reports the exact $type fallback");
+    reject(fn()=>$d->restore($root.'/new.json',$id,$revB),'Newer-only recovery catalog cannot supply the fallback');
+    reject(fn()=>$d->restore($root.'/new.json',$id,$next),'An unconfirmed revision cannot be imported as confirmed');
+    save("$root/bad-restore.json",json_encode(['records'=>[$bad]]));
+    reject(fn()=>$d->restore($root.'/bad-restore.json',$id,$revB),'Unsigned fallback refused');
+    save("$root/bad-restore.json",json_encode(['records'=>[$a]]));
+    reject(fn()=>$d->restore($root.'/bad-restore.json',$id,$revB),'Wrong image refused');
+    reject(fn()=>$d->current(),'Refused recovery leaves replacement blocked');
+    ok($d->restore($root.'/remote.json',$id,$revB)===1 && $d->state($id)===$history &&
+       $d->current()[0]['revision']===$next,"Offline import repairs only the $type signed fallback without promotion");
+    ok($d->restore($root.'/remote.json',$id,$revB)===0,'Repeat recovery is a no-op');
+}
 ok(!$d->notices && !str_contains($d->status(),'Restart required'),'Same binary in a new revision stays quiet');
 // Model an earlier running module while the real signed replacement is on disk.
 $active=read($d->run.'/active');
@@ -471,6 +550,21 @@ $d->early($slot);
 ok(end($d->loaded)[1]===$revB,'Unconfirmed update returns to last confirmed revision');
 $d->status($canRetry);
 ok($canRetry,'Retry is available after verified fallback');
+if ($experiments) {
+    reject(fn()=>$d->selectExperimental('once'),'Recovered link needs fresh confirmation');
+    $failedState=$d->state($id);
+    $d->confirm();
+    ok($d->state($id)===$failedState && $d->current()[0]['revision']===$revB,
+       'Explicit link confirmation preserves the failed revision barrier');
+    $d->selectExperimental('once');
+    boot('7.4.1');
+    $d->early($slot);
+    ok(isset($d->active()[5]) && $d->state($id)===$failedState,'Experimental allowed on reconfirmed fallback');
+    boot('7.4.1');
+    $d->early($slot);
+    ok(!isset($d->active()[5]) && $d->active()[2]===$revB && $d->state($id)===$failedState,
+       'Expired Experimental returns to the fallback and never retries the failed revision');
+}
 $d->retry();
 ok($d->current()[0]['revision']===$next,'Explicit retry enables the blocked revision');
 boot('7.4.1');

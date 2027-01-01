@@ -89,6 +89,42 @@ class Discovery(unittest.TestCase):
         self.assertEqual(set(todo),{self.older})
         self.assertEqual(waiting,[self.version])
 
+    def test_secondary_next_outage_preserves_pending_and_independent_usb(self):
+        for error in (OSError('offline'),subprocess.CalledProcessError(28,'curl')):
+            for feed in ([],[self.entry(self.version)]):
+                with self.subTest(error=error,feed=feed):
+                    self.data[FEED]=feed
+                    def fetch(url):
+                        if url==self.lookup: raise error
+                        return self.data[url]
+                    with self.assertWarnsRegex(UserWarning,'Next checksum lookup'):
+                        rows=available(fetch)
+                    todo,waiting=plan(rows,[])
+                    self.assertEqual(set(todo),{self.older})
+                    self.assertEqual(waiting,[self.version])
+                    with self.assertRaises(ValueError):
+                        plan(rows,[dict(releases={self.version:'0'*64})])
+                    self.assertEqual(set(plan(self.rows(),[])[0]),{self.version,self.older})
+
+    def test_usb_cannot_bypass_pending_next_lookup(self):
+        self.data[USB]['os_list'].append(dict(name='Unraid '+self.version,url=self.url(self.version),
+                                              image_download_size=len(self.content)))
+        def fetch(url):
+            if url==self.lookup: raise OSError('offline')
+            return self.data[url]
+        with self.assertWarns(UserWarning):
+            todo,waiting=plan(available(fetch),[])
+        self.assertEqual(set(todo),{self.older})
+        self.assertEqual(waiting,[self.version])
+        self.data[FEED][0]['sha256']='b'*64
+        with self.assertRaises(ValueError): available(fetch)
+
+    def test_bad_next_digest_is_not_an_outage(self):
+        self.data[self.lookup]['sha256']='f'*64
+        with self.assertRaises(ValueError): self.rows()
+        self.data[NEXT]['sha256']='invalid'
+        with self.assertRaises(ValueError): self.rows()
+
     def test_independent_driver_and_kernel_checks(self):
         self.assertFalse(driver_report(dict(tag_name='99.999.99',assets=[]),targets()))
         self.assertTrue(kernel_report(self.rows(),targets()))

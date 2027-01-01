@@ -45,4 +45,20 @@ check(str_contains(page('experimental','yes'),'try Experimental once'),'Trial ac
 check(restartFixture($d)===$first && str_contains(page(),'value="keep"'),'Trial did not offer Keep');
 check(str_contains(page('keep','yes'),'Experimental confirmed') && restartFixture($d)===$first,'Keep action failed');
 check(str_contains(page('standard'),'Standard selected') && restartFixture($d)===$standard,'Cancel failed');
+if (is_file('/tmp/previous-experimental.json')) {
+    $bundle=$d->base.'/experimental.json';
+    $current=read($bundle);
+    save($bundle,read('/tmp/previous-experimental.json'));
+    check(str_contains(page('experimental','yes'),'try Experimental once'),'Could not stage previous release');
+    $previous=restartFixture($d);
+    check(isset($previous[5]) && $previous[2]===3 && str_contains(page(),'value="keep"'),'Expected running revision 3');
+    save($bundle,$current);
+    $html=page();
+    check(!str_contains($html,'value="keep"') && !str_contains($html,'unless you keep Experimental') &&
+          str_contains($html,'Select the new Experimental revision separately'),'Superseded package still offers Keep');
+    page('keep','yes');
+    check(!is_file($d->base.'/selection') && $d->active()===$previous,'Superseded Keep changed driver state');
+    check(restartFixture($d)===$standard,'Superseded trial failed to return to Standard');
+    echo "PASS actual signed Experimental 3 to 4 upgrade hides Keep and returns to Standard\n";
+}
 echo "PASS Settings actions, direct enable, repeated boots, trial, keep and Standard return\n";
