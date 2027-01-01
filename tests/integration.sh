@@ -20,6 +20,7 @@ mkdir "$d/root"
 tail -c +"$offset" "$input/bzroot" | zstd -dc | bwrap --unshare-all --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --dev /dev --bind "$d/root" /out --chdir /out /usr/bin/cpio --quiet --no-absolute-filenames --no-preserve-owner -id 'bin/*' 'etc/*' 'lib64/*' 'sbin/*' 'var/*'
 unsquashfs -processors 4 -no-progress -no-xattrs -d "$d/root/usr" "$input/bzmodules" bin sbin lib64 local/emhttp local/sbin share/zoneinfo >"$d/log"
 mkdir -p "$d/root"/{boot/config/plugins,boot/config/plugins-removed,run,tmp/plugins,proc,dev,sys,var/log/plugins,var/local/emhttp}
+cp tests/listing.php "$d/root/tmp/"
 cp "$input/bzimage" "$d/root/boot/bzimage"
 cp "$W/dist/unraid-rtl8127.plg" "$d/root/tmp/"
 mkdir -p "$d/root/tmp/old"
@@ -94,6 +95,7 @@ REQUEST_METHOD=GET php /usr/local/emhttp/plugins/unraid-rtl8127/RTL8127.page | g
 if [[ $MODE != catalog ]]; then
   cmp /boot/config/plugins/unraid-rtl8127/driver.php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php
   REQUEST_METHOD=GET php /usr/local/emhttp/plugins/unraid-rtl8127/RTL8127.page | grep "RTL8127ATF SFP+"
+  php /tmp/listing.php
   # A cold install must still work when the download service disappears.
   mv /usr/bin/curl /tmp/fixture-curl
   mv /var/log/plugins/unraid-rtl8127.plg /tmp/previous-registration
@@ -104,6 +106,7 @@ if [[ $MODE != catalog ]]; then
   grep "Refresh failed" /run/unraid-rtl8127/refresh
   test "$(find /boot/config/plugins/unraid-rtl8127/cache -type f | wc -l)" = "$EXPECTED"
   test "$(grep -c scheduled /etc/cron.d/root)" = 1
+  php /tmp/listing.php
   mkdir -p /sys/bus/pci/devices/0000:04:00.0/net/eth6
   dev=/sys/bus/pci/devices/0000:04:00.0
   echo 0x10ec > "$dev/vendor"
@@ -129,7 +132,7 @@ fi
 
 plugin remove unraid-rtl8127.plg
 test ! -e /boot/config/plugins/unraid-rtl8127/rtl8127.cron
-test ! -e /usr/local/emhttp/plugins/unraid-rtl8127/driver.php
+test ! -e /usr/local/emhttp/plugins/unraid-rtl8127
 test ! -e /usr/local/emhttp/plugins/dynamix.plugin.manager/post-hooks/unraid-rtl8127
 test ! -e /boot/config/plugins/unraid-rtl8127/driver.php
 test ! -e /boot/config/plugins/unraid-rtl8127/auto-plugin

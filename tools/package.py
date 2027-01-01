@@ -46,14 +46,15 @@ def package(key,version,dest):
     src=ROOT/'src'
     php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
     xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
-                   pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    ET.SubElement(xml,'CHANGES').text='Offline driver cache, opt-in PCI selection, link status and restart notifications. Hardware validation is pending. Verify independent console access before enabling the loader.'
+                   icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
+    ET.SubElement(xml,'CHANGES').text='The Installed Plugins list now shows Realtek RTL8127 Driver. Select the network icon to open settings. Driver packages are unchanged. Hardware validation is pending. Verify independent console access before enabling the loader.'
     def file(name,data,mode='0644'):
         f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)
         ET.SubElement(f,'SHA256').text=sha(data)
         ET.SubElement(f,'INLINE').text=b64(data)
     file(APP+'/driver.php',php)
     file(APP+'/seed.json',seed)
+    file(APP+'/README.md',(src/'README.md').read_bytes())
     file(APP+'/RTL8127.page',(src/'RTL8127.page').read_bytes())
     file(HOOK,(src/'hook.sh').read_bytes(),'0755')
     def script(method,script):

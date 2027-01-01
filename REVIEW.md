@@ -1,4 +1,8 @@
-# Release review for 2026.12.31d
+# Release review for 2027.01.01
+
+The listing update retains the four signed driver records from 2026.12.31d. The integration test checks the Installed Plugins entry, both settings links and the settings content after an upgrade and offline reinstall. Removal must clear the plugin directory. Physical hardware testing is still pending.
+
+## Previous release 2026.12.31d
 
 **Status — Initial public release. Physical hardware validation is pending.**
 

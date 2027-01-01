@@ -1,6 +1,7 @@
 Menu="OtherSettings"
 Type="xmenu"
-Title="RTL8127 Driver"
+Title="Realtek RTL8127 Driver"
+Markdown="false"
 Icon="icon-network"
 ---
 <?php

@@ -482,7 +482,7 @@ function main(array $argv): void {
             $d->configure('off');
             $d->autoPlugin(false);
             foreach (['rtl8127.cron','driver.php'] as $f) if (is_file($d->base.'/'.$f)) check(unlink($d->base.'/'.$f),'Removal failed');
-            foreach (['RTL8127.page','seed.json','driver.php'] as $f) @unlink(APP.'/'.$f);
+            foreach (['RTL8127.page','README.md','seed.json','driver.php'] as $f) @unlink(APP.'/'.$f);
             @rmdir(APP);
             echo "Loader and schedule removed. Inactive driver cache retained for recovery.\n";
             break;

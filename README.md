@@ -1,12 +1,14 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2026.12.31d** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.01** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
 ```text
 https://raw.githubusercontent.com/holloway25/unraid-rtl8127/main/unraid-rtl8127.plg
 ```
+
+Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the network icon or **Settings** link to check the driver cache and adapter status. The listing is available even without a card installed.
 
 **Hardware validation is pending.** Use a spare system with a separate management adapter and independent console access. Installation stages the drivers and leaves the loader disabled on first install. Read the [review and recovery checklist](REVIEW.md) before enabling it. Initial binding, the second udev pass and 10 GbE operation still require a physical test.
 
@@ -23,7 +25,7 @@ The target adapter is the RTL8127ATF SFP+. Realtek's shared r8127 module also su
 
 ### PCIe and network status
 
-**Settings → RTL8127 Driver** displays the negotiated PCIe generation, lane count and per-lane transfer rate for each detected 10ec:8127 adapter, even before enabling the loader. The second reading is the maximum advertised by that card. The plugin reads the [Linux PCI device attributes](https://github.com/torvalds/linux/blob/master/drivers/pci/pci-sysfs.c) without changing them.
+**Settings → Realtek RTL8127 Driver** displays the negotiated PCIe generation, lane count and per-lane transfer rate for each detected 10ec:8127 adapter, even before enabling the loader. The second reading is the maximum advertised by that card. The plugin reads the [Linux PCI device attributes](https://github.com/torvalds/linux/blob/master/drivers/pci/pci-sysfs.c) without changing them.
 
 For example, a current link of **Gen 3 x1** with a **Gen 4 x1** card maximum prompts a slot and lane check. The slot, BIOS settings and upstream devices can constrain the link. Missing readings are identified as unavailable or unknown. The Ethernet line shows carrier and negotiated speed separately. A 10,000 Mb/s link does not measure sustained throughput.
 
@@ -42,7 +44,7 @@ Beta coverage was tested with simulated Next and USB Creator entries. The live f
 ## Local bench trial
 
 1. Verify the checksum and copy the downloaded `unraid-rtl8127.plg` to `/tmp/unraid-rtl8127.plg` on an isolated test machine. Keep a separate management adapter and a working copy of the boot configuration.
-2. Run `plugin install /tmp/unraid-rtl8127.plg` from the test machine's local console. In **Settings → RTL8127 Driver**, check the pending image and the selected PCI device. All four included packages work offline.
+2. Run `plugin install /tmp/unraid-rtl8127.plg` from the test machine's local console. In **Settings → Realtek RTL8127 Driver**, check the pending image and the selected PCI device. All four included packages work offline.
 3. The early loader starts disabled. Confirm the device address and recovery console before enabling it. This release requires exactly one matching Realtek card. It refuses an already bound or reserved device and never unbinds another driver. Multiple matching devices are unsupported.
 4. Reboot the bench machine manually. Check `lspci -nnk`, `ethtool -i <interface>`, link speed, VLANs and management access. Verify the expected interface after the second udev pass. Exercise reconnect, cold boot and sustained traffic. Only then confirm the working link. Confirmation requires the selected interface to have carrier, the expected driver binding, a matching running kernel and a verified local package. Downloads never confirm a trial.
 5. After staging a normal OS update, reload status. It rechecks the actual next image and previous image. A missing package means postpone the reboot. The status is advisory. Test deferral, offline upgrade and rollback in both directions before wider use.
@@ -51,7 +53,7 @@ Beta coverage was tested with simulated Next and USB Creator entries. The live f
 
 ## Restart notifications
 
-Unraid sends a **Realtek RTL8127 driver update — restart required** notification when the enabled adapter is running the plugin's driver and a newer signed revision with different module contents is ready for the same boot image. The message shows the driver version and revision and links to **Settings → RTL8127 Driver**. It uses Unraid's normal notification settings. You decide when to restart.
+Unraid sends a **Realtek RTL8127 driver update — restart required** notification when the enabled adapter is running the plugin's driver and a newer signed revision with different module contents is ready for the same boot image. The message shows the driver version and revision and links to **Settings → Realtek RTL8127 Driver**. It uses Unraid's normal notification settings. You decide when to restart.
 
 The plugin checks after installation and successful manual or scheduled refreshes. Repeated checks for the same replacement do not send duplicate notices. The settings reminder clears once the new revision loads or is no longer the next eligible driver. A plugin-only change, a repair of the same binary, a future OS image, an unconfirmed replacement falling back to an older driver or a disabled loader does not trigger the alert. A failed notification command leaves the update staged and is retried on a later successful check.
 
