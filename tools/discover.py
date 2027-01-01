@@ -12,7 +12,7 @@ from pathlib import Path
 
 from kernel import check, identify
 from package import b64, compact
-from prepare import MIRROR, ROOT, SLACK, acquire, curl, extract, hashes, sha
+from prepare import MIRROR, ROOT, acquire, curl, extract, hashes, sha, toolchain_urls
 from releases import OS, SHA, available, location, obtain, size_bytes
 
 TOOLS = ROOT/'tools'
@@ -119,7 +119,7 @@ def inputs(d,version,cache):
         subprocess.run(['git','clone','--depth','1','--branch',driver,MIRROR+'.git',mirror],check=True)
     shutil.copyfile(TOOLS/'toolchain.sha256',d/'toolchain.sha256')
     for name,h in hashes(TOOLS/'toolchain.sha256').items():
-        load(name,SLACK+Path(name).name,h)
+        load(name,toolchain_urls(name),h)
     if cache and (cache/'ubuntu-build-inputs').exists():
         (d/'ubuntu-build-inputs').symlink_to((cache/'ubuntu-build-inputs').resolve())
         shutil.copyfile(TOOLS/'ubuntu.sha256',d/'ubuntu.sha256')

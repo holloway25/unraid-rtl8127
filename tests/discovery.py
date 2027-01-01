@@ -10,6 +10,7 @@ import subprocess
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from discover import plan,record,targets
+from prepare import acquire,toolchain_urls
 from watch import driver_report,kernel_report
 from releases import BASE_URL,FEED,NEXT,USB,available,confirm,filename,location,obtain
 
@@ -143,6 +144,69 @@ class Discovery(unittest.TestCase):
             self.assertEqual(file.read_text(),original)
             self.assertEqual(json.loads((folder/'aliases.json').read_text()),alias)
             with self.assertRaises(ValueError): record(change,root)
+
+
+class ToolchainDownloads(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/'toolchain-inputs'/'compiler.txz'
+        self.part=self.path.with_name('compiler.txz.part')
+        self.urls=toolchain_urls(self.path)
+        self.payload=b'pinned compiler fixture'
+        self.digest=hashlib.sha256(self.payload).hexdigest()
+        self.attempts=[]
+
+    def simulate(self,*responses):
+        def download(args,check):
+            self.assertTrue(check)
+            self.assertEqual(args[-2:],['-o',self.part])
+            self.assertFalse(self.part.exists())
+            for flag in ('--proto','--proto-redir'):
+                self.assertEqual(args[args.index(flag)+1],'=https')
+            self.assertEqual(args[args.index('--retry')+1],'0')
+            self.attempts.append(args[-3])
+            response=responses[len(self.attempts)-1]
+            if isinstance(response,int):
+                self.part.write_bytes(b'interrupted')
+                raise subprocess.CalledProcessError(response,args)
+            self.part.write_bytes(response)
+        with patch('prepare.subprocess.run',side_effect=download):
+            acquire(self.path,self.urls,self.digest)
+
+    def test_primary_success_and_verified_cache(self):
+        self.simulate(self.payload)
+        self.simulate()
+        self.assertEqual(self.attempts,list(self.urls[:1]))
+        self.path.write_bytes(b'untrusted')
+        with self.assertRaisesRegex(ValueError,'Untrusted local input'):
+            self.simulate()
+
+    def test_timeout_and_reset_use_independent_mirrors(self):
+        self.assertEqual(len(self.urls),3)
+        self.assertTrue(all(u.startswith('https://') and u.endswith('/d/compiler.txz') for u in self.urls))
+        self.simulate(28,56,self.payload)
+        self.assertEqual(self.attempts,list(self.urls))
+        self.assertEqual(self.path.read_bytes(),self.payload)
+        self.assertFalse(self.part.exists())
+
+    def test_wrong_digest_stops_even_on_fallback(self):
+        with self.assertRaisesRegex(ValueError,'Checksum mismatch'):
+            self.simulate(22,b'changed compiler',self.payload)
+        self.assertEqual(self.attempts,list(self.urls[:2]))
+        self.assertFalse(self.path.exists() or self.part.exists())
+
+    def test_all_transfers_fail(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.simulate(28,35,7)
+        self.assertEqual(self.attempts,list(self.urls))
+        self.assertFalse(self.path.exists() or self.part.exists())
+
+    def test_local_write_error_does_not_try_more_mirrors(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.simulate(23)
+        self.assertEqual(self.attempts,list(self.urls[:1]))
+        self.assertFalse(self.path.exists() or self.part.exists())
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

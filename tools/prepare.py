@@ -6,21 +6,47 @@ from urllib.parse import urlsplit
 ROOT=Path(__file__).resolve().parents[1]
 FEED='https://releases.unraid.net/json?includePublic=1'
 MIRROR='https://github.com/openwrt/rtl8127'
-SLACK='https://mirrors.kernel.org/slackware/slackware64-current/slackware64/d/'
-def curl(url):
-    return ['curl','-q','-fsSL','--proto','=https','--proto-redir','=https','--retry','2','--connect-timeout','15','--max-time','900',url]
+TOOLCHAIN_MIRRORS=(
+    'https://mirrors.kernel.org/slackware/slackware64-current/slackware64/d/',
+    'https://slackware.osuosl.org/slackware64-current/slackware64/d/',
+    'https://slackware.uk/slackware/slackware64-current/slackware64/d/',
+)
+
+def toolchain_urls(name):
+    return tuple(base+Path(name).name for base in TOOLCHAIN_MIRRORS)
+
+def curl(url,retries=2):
+    return ['curl','-q','-fsSL','--proto','=https','--proto-redir','=https','--retry',str(retries),'--connect-timeout','15','--max-time','900',url]
 def get(url):
     return json.loads(subprocess.check_output(curl(url)+['--max-time','60','--max-filesize','16777216']))
 def sha(path):
     with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
 def acquire(path,url,expected):
     path.parent.mkdir(parents=True,exist_ok=True)
-    if not path.exists():
-        tmp=path.with_name(path.name+'.part')
-        subprocess.run(curl(url)+['-o',tmp],check=True)
-        if sha(tmp)!=expected: raise ValueError('Checksum mismatch '+path.name)
-        tmp.replace(path)
-    elif sha(path)!=expected: raise ValueError('Untrusted local input '+path.name)
+    if path.exists():
+        if sha(path)!=expected: raise ValueError('Untrusted local input '+path.name)
+        return
+    urls=url if isinstance(url,tuple) else (url,)
+    if not urls: raise ValueError('No sources for '+path.name)
+    tmp=path.with_name(path.name+'.part')
+    try:
+        for i,source in enumerate(urls):
+            # For toolchain packages spend the three attempts on separate mirrors.
+            try:
+                subprocess.run(curl(source,retries=0 if len(urls)>1 else 2)+['-o',tmp],check=True)
+            except subprocess.CalledProcessError as error:
+                if i+1==len(urls) or error.returncode not in (5,6,7,16,18,22,28,35,52,55,56,92):
+                    raise
+                tmp.unlink(missing_ok=True)
+                print(f'{path.name}: {urlsplit(source).hostname} unavailable, trying {urlsplit(urls[i+1]).hostname}',flush=True)
+                continue
+            # A completed response must match its pin. Never retry a bad digest.
+            if sha(tmp)!=expected: raise ValueError('Checksum mismatch '+path.name)
+            tmp.replace(path)
+            return
+    finally:
+        tmp.unlink(missing_ok=True)
+
 def hashes(p):
     return {s.split()[1]:s.split()[0] for s in p.read_text().splitlines() if s.strip()}
 def extract(dest,archive,release):
@@ -70,7 +96,7 @@ def main(os,cache,dest):
     input_file(src,'https://cdn.kernel.org/pub/linux/kernel/v6.x/'+src,h[src])
     input_file(vendor,MIRROR+'/releases/download/'+meta['driver']+'/'+vendor,h[vendor])
     for name,digest in hashes(ROOT/'tools/toolchain.sha256').items():
-        input_file(name,SLACK+Path(name).name,digest)
+        input_file(name,toolchain_urls(name),digest)
     if cache and (cache/'ubuntu-build-inputs').exists():
         packages=(cache/'ubuntu-build-inputs').resolve()
         if not (dest/'ubuntu-build-inputs').exists(): (dest/'ubuntu-build-inputs').symlink_to(packages)
