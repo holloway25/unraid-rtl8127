@@ -1,4 +1,16 @@
-# Release review for 2027.01.01g
+# Release review for 2027.01.02
+
+All three issues were reproduced using the 2027.01.01g source in isolation. All eight signed driver records are unchanged. Original Realtek remains Standard and Experimental revision 4 remains opt-in.
+
+| Finding | Fix and regression coverage |
+| --- | --- |
+| P3-01 | Cleanup checks boot storage independently of the installed loader. The installer carries its own cleanup code. Tests remove loader files, interrupt removal, rerun cleanup and verify that a writable but unmounted directory is rejected. Native update from 2027.01.01g with a missing boot-side loader passed on 7.4.1. |
+| P3-02 | The failed revision stays blocked. A single attempt is pinned to the selected adapter, image, revision and module hash. With revisions 2 and 3 both unconfirmed, retrying 3 selected 3 only when intact. Missing, damaged and mismatched cases all selected 1. Restoring the file after a spent request did not revive it. |
+| P4-01 | After confirming the exact running fallback, history can be reconstructed without a missing predecessor or with a damaged intermediate or latest replacement. Settings identifies the affected records. Only independently verified predecessors qualify and staged replacements remain blocked. |
+
+The combined package passed 367 checks and Standard alone passed 201. All 23 discovery and six negative release tests passed. Twelve isolated tests covered native and signed updates and catalog refreshes on four Unraid images. Simulated driver insertion used private test filesystems. Physical RTL8127ATF SFP+ and multi-VLAN tests remain pending. See [recovery guidance](README.md#missing-recovery-history).
+
+## Release review for 2027.01.01g
 
 All five findings were reproduced against the 2027.01.01f source in isolation. All four Standard and four Experimental driver records are unchanged. Standard remains the default.
 

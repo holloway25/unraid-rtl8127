@@ -30,6 +30,12 @@ tail -c +"$offset" "$input/bzroot" | zstd -dc | bwrap --unshare-all --ro-bind /u
 unsquashfs -processors 4 -no-progress -no-xattrs -d "$d/root/usr" "$input/bzmodules" bin sbin lib64 local/emhttp local/sbin share/zoneinfo >"$d/log"
 mkdir -p "$d/root"/{boot/config/plugins,boot/config/plugins-removed,run,tmp/plugins,proc,dev,sys,var/log/plugins,var/local/emhttp}
 cp tests/listing.php tests/selector.php "$d/root/tmp/"
+python3 - "$dist/unraid-rtl8127.plg" > "$d/root/tmp/repeat-remove" <<'PYTHON'
+import sys
+import xml.etree.ElementTree as ET
+script,=[f.findtext('INLINE') for f in ET.parse(sys.argv[1]).findall('FILE') if f.get('Method')=='remove']
+print(script)
+PYTHON
 if [[ -n ${PREVIOUS_EXPERIMENTAL:-} && $2 != catalog ]]; then
     cp "$PREVIOUS_EXPERIMENTAL" "$d/root/tmp/previous-experimental.json"
 fi
@@ -236,9 +242,30 @@ if [[ $MODE != catalog ]]; then
   cmp "$base/cache/$image/state" /tmp/initial-state
   echo "PASS offline signed package restore preserves recovery history"
   mv /tmp/registered /var/log/plugins/unraid-rtl8127.plg
+  app=/usr/local/emhttp/plugins/unraid-rtl8127
+  mv "$base/driver.php" /tmp/missing-loader
+  if [[ $MODE == signed ]]; then
+    # Simulate an interruption after PHP cleanup but before hook and cron cleanup.
+    php "$app/driver.php" remove
+    test ! -e "$app/driver.php"
+    test -e /usr/local/emhttp/plugins/dynamix.plugin.manager/post-hooks/unraid-rtl8127
+  else
+    # Neither installed copy exists, but the rule, slot and schedule still do.
+    mv "$app/driver.php" /tmp/missing-runtime
+    test -e "$base/slot"
+    test -e /boot/config/udev/59-unraid-rtl8127.rules
+  fi
 fi
 
 plugin remove unraid-rtl8127.plg
+if [[ $MODE != catalog ]]; then
+  test ! -e "$base/slot"
+  test ! -e /boot/config/udev/59-unraid-rtl8127.rules
+  test ! -e "$base/rtl8127.cron"
+  test ! -e /usr/local/emhttp/plugins/dynamix.plugin.manager/post-hooks/unraid-rtl8127
+  /bin/bash /tmp/repeat-remove
+  echo "PASS $MODE removal with missing loaders and repeated cleanup"
+fi
 test ! -e /boot/config/plugins/unraid-rtl8127/rtl8127.cron
 test ! -e /usr/local/emhttp/plugins/unraid-rtl8127
 test ! -e /boot/config/plugins/unraid-rtl8127/experimental.json

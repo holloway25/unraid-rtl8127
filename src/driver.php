@@ -107,7 +107,7 @@ class Driver {
     }
     // A missing mount can expose a writable directory in the RAM filesystem.
     // Never create a substitute boot tree or treat it as a cleared selection.
-    function storage(bool $install=false): void {
+    function bootStorage(bool $allowMissingBase=false): void {
         clearstatcache();
         $boot=$this->root.'/boot';
         $error='Boot storage unavailable. Restore access before changing the driver or restarting';
@@ -117,9 +117,14 @@ class Driver {
         }
         check(is_file($boot.'/bzimage') && is_readable($boot.'/bzimage') &&
               is_dir(dirname($this->base)) && is_readable(dirname($this->base)),$error);
-        if (!$install || file_exists($this->base) || is_file($this->run.'/cancel-pending'))
-            check(!is_link($this->base) && is_dir($this->base) && @scandir($this->base)!==false &&
-                  ($install || is_readable($this->base.'/driver.php')),$error);
+        $entries=@scandir(dirname($this->base));
+        check($entries!==false,$error);
+        if (!$allowMissingBase || in_array(basename($this->base),$entries,true))
+            check(!is_link($this->base) && is_dir($this->base) && @scandir($this->base)!==false,$error);
+    }
+    function storage(bool $install=false): void {
+        $this->bootStorage($install && !is_file($this->run.'/cancel-pending'));
+        if (!$install) check(is_readable($this->base.'/driver.php'),'Boot loader missing or unreadable');
     }
     function stage(string $json,bool $install=false): int {
         $this->storage($install);
@@ -308,7 +313,8 @@ class Driver {
         } finally { save($this->run.'/refresh',gmdate('Y-m-d H:i').' UTC - '.$msg); }
     }
     function autoPlugin(bool $enabled): void {
-        $this->storage();
+        if ($enabled) $this->storage();
+        else $this->bootStorage(true);
         if ($enabled) save($this->base.'/auto-plugin',"yes\n");
         elseif (is_file($this->base.'/auto-plugin')) check(unlink($this->base.'/auto-plugin'),'Cannot disable auto-update');
     }
@@ -386,6 +392,16 @@ class Driver {
         $saved=@file_get_contents($this->base.'/recovered/'.$id);
         return $saved===$token."\nconfirmed" || (!$requireConfirmation && $saved===$token);
     }
+    // A retry replaces the recovery-completed token, never the trial barrier.
+    // Older loaders also treat this record as requiring a fallback boot.
+    function retryHash(string $id,array $state): ?string {
+        if (!isset($state['trial'])) return null;
+        $saved=@file_get_contents($this->base.'/recovered/'.$id);
+        $prefix=$this->recoveryToken($state)."\nretry:".$id.':';
+        if (!is_string($saved) || !str_starts_with($saved,$prefix)) return null;
+        $hash=substr($saved,strlen($prefix));
+        return preg_match('/\A[a-f0-9]{64}\z/',$hash) ? $hash : null;
+    }
     function resetRecovery(string $id): void {
         $path=$this->base.'/recovered/'.$id;
         if (file_exists($path) || is_link($path)) check(unlink($path),'Cannot reset recovery record');
@@ -403,7 +419,8 @@ class Driver {
         $good=$state['good']??0;
         // A newer download cannot jump the queue ahead of a recovery boot.
         $missing=isset($state['missing']);
-        if ($missing || ($bad && !$this->recovered($id,$state))) $fallbackOnly=true;
+        $retry=$fallbackOnly ? null : $this->retryHash($id,$state);
+        if ($missing || ($bad && $retry===null && !$this->recovered($id,$state))) $fallbackOnly=true;
         $reason='Waiting for driver';
         foreach ($files as $path) {
             try {
@@ -419,7 +436,10 @@ class Driver {
                     $reason='Confirmed package unavailable. Refresh the driver cache';
                     continue;
                 }
-                if ($bad && $r['revision']<=$bad && $r['revision']>$good) {
+                if ($retry!==null && $r['revision']>$good) {
+                    // No substitution, even if a newer package arrived after approval.
+                    if ($r['revision']!==$bad || $r['sha256']!==$retry) continue;
+                } elseif ($bad && $r['revision']<=$bad && $r['revision']>$good) {
                     $reason='Previous trial unconfirmed. Check recovery access before retrying';
                     continue;
                 }
@@ -489,11 +509,11 @@ class Driver {
         return [$r,$this->unpack($r)];
     }
     function standard(): void {
-        $this->storage();
+        $this->bootStorage();
         $path=$this->base.'/selection';
         if (file_exists($path) || is_link($path)) check(@unlink($path),'Cannot clear Experimental selection');
         if (is_file($this->run.'/cancel-pending')) {
-            $this->storage();
+            $this->bootStorage();
             $entries=@scandir($this->base);
             check($entries!==false && !in_array('selection',$entries,true),'Cannot verify cancellation on boot storage');
             check(@unlink($this->run.'/cancel-pending'),'Cannot clear pending cancellation marker');
@@ -594,15 +614,27 @@ class Driver {
             return [$standard,$ko,null];
         }
     }
+    function clearRetries(): void {
+        foreach (glob($this->base.'/recovered/*')?:[] as $path) {
+            if (is_file($path) && !is_link($path) && preg_match('/\A[a-f0-9]{64}\z/',basename($path)) &&
+                str_contains(read($path),"\nretry:"))
+                check(@unlink($path),'Cannot cancel pending retry');
+        }
+    }
     function configure(string $slot): void {
-        $this->storage();
         if ($slot==='off') {
-            $this->standard();
-            @unlink($this->base.'/slot');
+            // Disable the entry points even if a later cleanup step needs a retry.
+            $this->bootStorage(true);
+            $path=$this->base.'/slot';
+            if (file_exists($path) || is_link($path)) check(@unlink($path),'Cannot disable slot');
             if (is_file($this->rule) && trim(read($this->rule))===RULE) check(unlink($this->rule),'Cannot disable rule');
-            check(!file_exists($this->base.'/slot'),'Cannot disable slot');
+            if (is_dir($this->base)) {
+                $this->standard();
+                $this->clearRetries();
+            }
             return;
         }
+        $this->storage();
         $dev=$this->target($slot);
         check(in_array(basename((string)@readlink("$dev/driver")),['','r8169','r8127'],true) &&
               in_array(trim(read("$dev/driver_override")),['','(null)','r8127'],true),'Device reserved for another driver');
@@ -610,6 +642,7 @@ class Driver {
         check(!file_exists($this->rule)||trim(read($this->rule))===RULE,'Conflicting udev rule');
         if ($slot!==$this->slot()) {
             $this->standard();
+            $this->clearRetries();
             $path=$this->base.'/confirmed';
             if (is_file($path)) {
                 try { $previous=obj(read($path))['slot']??null; } catch (\Throwable) { $previous=null; }
@@ -677,8 +710,24 @@ class Driver {
         [$r,$ko,$mode]=$this->bootDriver($selection,...$this->current());
         $id=$r['image'];
         $s=$this->state($id);
+        $retry=$this->retryHash($id,$s);
+        if ($retry!==null) {
+            save($this->run.'/attempted','1');
+            if ($r['format']!==1 || $r['revision']!==$s['trial'] || $r['sha256']!==$retry) {
+                // Spend an unavailable retry too. Restoring that file later
+                // must not silently grant another attempt.
+                try {
+                    $this->resetRecovery($id);
+                    $this->fallbackNotice('Requested retry unavailable. Staying on the confirmed Standard fallback.');
+                } catch (\Throwable) {
+                    $this->fallbackNotice('Cannot clear pending retry. Repair boot storage before restarting.');
+                }
+            }
+        }
         if ($r['format']===1 && isset($s['good']) && $r['revision']>$s['good']) {
             try {
+                if (isset($s['trial']) && $r['revision']<=$s['trial'])
+                    check($s['trial']===$r['revision'] && $retry===$r['sha256'],'Retry no longer authorised');
                 $this->resetRecovery($id);
                 save($this->base."/cache/$id/state",json_encode(['trial'=>$r['revision']]+$s));
             } catch (\Throwable $e) {
@@ -730,21 +779,40 @@ class Driver {
             // Treat all staged replacements as unconfirmed. Keep the newest
             // blocked until an explicit retry, even after history is rebuilt.
             unset($state['missing']);
-            if ($state['previous']) {
-                $prior=$this->cachedStandard($id,$state['previous']);
-                check($this->confirmed($id,$prior['revision'],$prior['sha256']),'Previous fallback differs from confirmation');
+            $issues=[];
+            $state['previous']=0;
+            $known=$this->confirmations()[$id]??[];
+            krsort($known,SORT_NUMERIC);
+            foreach ($known as $prior=>$expected) {
+                if ($prior>=$rev) continue;
+                try {
+                    $r=$this->cachedStandard($id,$prior);
+                    check($r['sha256']===$expected && $r['kernel']===$kernel &&
+                          $r['build_id']===$cached['build_id'],'Previous fallback differs from confirmation');
+                    $this->unpack($r);
+                    $state['previous']=$prior;
+                    break;
+                } catch (\Throwable $e) {
+                    $issues[]="Skipped confirmed predecessor $prior. ".$e->getMessage();
+                }
             }
             $entries=@scandir($this->base."/cache/$id");
             check($entries!==false,'Cannot inspect staged replacements');
             foreach ($entries as $file) {
                 if (!preg_match('/\A[0-9]{9}\.json\z/',$file)) continue;
                 $candidate=(int)$file;
-                if ($candidate<=($state['trial']??$rev)) continue;
-                $this->cachedStandard($id,$candidate);
-                $state['trial']=$candidate;
+                if ($candidate<=$rev) continue;
+                // A filename can only raise the block. It cannot grant trust.
+                $state['trial']=max($state['trial']??0,$candidate);
+                try { $this->cachedStandard($id,$candidate); }
+                catch (\Throwable $e) {
+                    $issues[]="Blocked unverifiable replacement $candidate. ".$e->getMessage();
+                }
             }
             $this->resetRecovery($id);
             save($this->base."/cache/$id/state",json_encode($state,JSON_THROW_ON_ERROR));
+            if ($issues) $this->fallbackNotice("History rebuilt for image $id. ".implode(' ',$issues).
+                ' Check for drivers to repair available records. Inspect unresolved cache files before retrying.');
         }
         $recovering=isset($state['trial']) && $state['good']===$rev;
         if ($recovering)
@@ -767,6 +835,7 @@ class Driver {
         $id=sha($this->bootImage());
         $state=$this->state($id);
         check(isset($state['trial']),'No failed trial for this image');
+        check($this->retryHash($id,$state)===null,'A retry is already pending');
         $active=$this->active();
         check(!isset($active[5]) && !is_file($this->base.'/selection'),'Select Standard before retrying');
         [,$activeImage,$rev,,$hash]=$active;
@@ -777,14 +846,12 @@ class Driver {
         check($r['image']===$id && $r['revision']===$state['trial'] && $r['kernel']===$this->kernel()
               && $r['build_id']===buildId(read($this->root.'/sys/kernel/notes')),'Retry requires the matching running image');
         $this->unpack($r);
-        return [$id,$state];
+        return [$id,$state,$r['sha256']];
     }
     function retry(): void {
         $this->storage();
-        [$id,$state]=$this->retryTarget();
-        $this->resetRecovery($id);
-        unset($state['trial']);
-        save($this->base."/cache/$id/state",json_encode($state));
+        [$id,$state,$hash]=$this->retryTarget();
+        save($this->base.'/recovered/'.$id,$this->recoveryToken($state)."\nretry:".$id.':'.$hash);
     }
     function pcieLink(string $device,string $which): array {
         $speed=trim((string)@file_get_contents("$device/{$which}_link_speed"));
@@ -864,7 +931,11 @@ class Driver {
                 }
                 $lines[]="$label  ".$r['kernel'].' / '.$r['driver'].' / rev '.$r['revision'].' verified locally';
                 $state=$this->state($id);
-                if (isset($state['trial'])) {
+                if ($this->retryHash($id,$state)!==null) {
+                    $lines[]=$r['revision']===$state['trial'] ?
+                        'One retry pending for Standard revision '.$state['trial'].'.' :
+                        'Requested retry unavailable. The confirmed Standard fallback will load.';
+                } elseif (isset($state['trial'])) {
                     $lines[]='Revision '.$state['trial'].' unconfirmed. Last working revision '.$state['good'].'. '.
                         ($this->recovered($id,$state)?'Recovery boot completed.':'Recovery boot required before another update.');
                 }
@@ -897,7 +968,7 @@ class Driver {
                         } catch (\Throwable $e) { $lines[]=$e->getMessage(); }
                     }
                 } else $lines[]="Loaded at boot  $slot / $kernel / rev $rev / ".($confirmed?'confirmed':'awaiting confirmation');
-                if (isset($state['trial']) && $rev===$state['good']) {
+                if (isset($state['trial']) && $rev===$state['good'] && $this->retryHash($image,$state)===null) {
                     try { $this->retryTarget(); $canRetry=true; }
                     catch (\Throwable $e) { $lines[]='Retry unavailable. '.$e->getMessage(); }
                 }
@@ -966,7 +1037,8 @@ function main(array $argv): void {
             $d->configure('off');
             $d->autoPlugin(false);
             foreach (['rtl8127.cron','driver.php','experimental.json','confirmed'] as $f) if (is_file($d->base.'/'.$f)) check(unlink($d->base.'/'.$f),'Removal failed');
-            foreach (['RTL8127.page','README.md','seed.json','driver.php'] as $f) @unlink(APP.'/'.$f);
+            foreach (['RTL8127.page','README.md','seed.json','driver.php'] as $f)
+                if (is_file(APP.'/'.$f) || is_link(APP.'/'.$f)) check(@unlink(APP.'/'.$f),'Cannot remove '.$f);
             @rmdir(APP);
             echo "Loader and schedule removed. Inactive driver cache retained for recovery.\n";
             break;

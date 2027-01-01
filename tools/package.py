@@ -37,9 +37,9 @@ def manifest_bytes(seed,pub,version):
     php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
     xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
                    icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    changes=('Missing rollback history restricts boot to a verified confirmed Standard fallback. '
-             'Reconfirm the working link to rebuild history. Storage loss blocks staging and cancellation. '
-             'Online repairs clear matching instructions. Runtime failures report their cause. Driver files are unchanged.')
+    changes=('Disable and removal tolerate missing loaders. A retry authorises one exact Standard '
+             'revision and module. Reconfirming the fallback rebuilds history even when other cache '
+             'records are missing or damaged. Driver files are unchanged.')
     ET.SubElement(xml,'CHANGES').text=changes
     def file(name,data,mode='0644'):
         f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)
@@ -54,8 +54,13 @@ def manifest_bytes(seed,pub,version):
         f=ET.SubElement(xml,'FILE',Run='/bin/bash',Method=method)
         ET.SubElement(f,'INLINE').text=script+'\n'
     script('install',f'set -e\n/usr/bin/php {APP}/driver.php install')
-    script('remove',f'''set -e
-/usr/bin/php {APP}/driver.php remove
+    # Cleanup must work after an interrupted uninstall, even when both copies
+    # of the PHP loader have already gone. Run the exact signed installer code.
+    script('remove',f'''set -e -o pipefail
+cleanup=$(mktemp /tmp/unraid-rtl8127-remove.XXXXXXXX)
+trap 'rm -f -- "$cleanup"' EXIT
+printf '%s' '{b64(php)}' | /usr/bin/base64 -d > "$cleanup"
+/usr/bin/php "$cleanup" remove
 rm -f {HOOK}
 /bin/bash /usr/local/sbin/update_cron''')
     ET.indent(xml)

@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.01g** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.02** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -23,7 +23,7 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 
 **Standard** is the default and uses the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
-**Upgrading from 2027.01.01f?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
+**Upgrading from 2027.01.01g?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
 
 **Upgrading from Experimental revision 3?** Revision 4 changes the Experimental package hash. The next normal boot uses Standard. Verify the link, confirm Standard if needed and select revision 4 explicitly. An existing choice only persists for the same adapter address, boot image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
 
@@ -78,13 +78,15 @@ Beta coverage was tested with simulated Next and USB Creator entries. The live f
 4. Reboot the bench machine manually. Check `lspci -nnk`, `ethtool -i <interface>`, link speed, VLANs and management access. Verify the expected interface after the second udev pass. Exercise reconnect, cold boot and sustained traffic. Only then confirm the working link. Confirmation requires the selected interface to have carrier, the expected driver binding, a matching running kernel and a verified local package. Downloads never confirm a trial.
 5. After staging a normal OS update, reload status. It rechecks the actual next image and previous image. A missing package means postpone the reboot. The status is advisory. Test deferral, offline upgrade and rollback in both directions before wider use.
 
+**Incomplete installation**. If the boot-side loader is missing on 2027.01.01g, use the native Unraid plugin updater to install 2027.01.02 while boot storage is mounted. Then disable or remove the plugin as needed. The updated installer can finish removal even if both installed loader copies are gone. Cleanup is safe to repeat. If boot storage is unavailable, restore the original device first.
+
 **Recovery** — Boot Unraid Safe Mode from the console to skip the loader. Alternatively remove only `/boot/config/plugins/unraid-rtl8127/slot` from the boot storage while offline. Disabling or removing the plugin leaves the running driver alone. Removal clears the plugin's own rule, schedule and settings page and retains its inactive driver cache. Use the stock rollback process if the OS itself must be rolled back.
 
 ## Missing recovery history
 
 If the recovery state disappears but matching link confirmations remain, the loader restricts selection to verified Standard fallbacks for that PCI address and boot image. It checks the signed revision and module hash. Refreshing the catalog cannot release a staged replacement. If the last confirmed package is missing, restore it first.
 
-After testing the last confirmed Standard fallback and management link, select **Confirm working link** to rebuild history. The newest already staged replacement stays blocked until **Retry on next boot**. A genuinely new installation has no previous confirmation. If both the history and confirmations are lost, the plugin cannot identify the previous working revision.
+After testing the last confirmed Standard fallback and management link, select **Confirm working link** to rebuild history. Reconstruction keeps an older fallback only after verifying its signed package and matching confirmation. A missing predecessor or damaged replacement is identified in Settings. The working revision remains usable. Choose **Check for drivers** to repair records available from the catalog. Inspect unresolved revisions before retrying. The block covers all higher staged revisions, including unreadable records. The newest staged replacement requires **Retry on next boot** and must verify before it can run. A genuinely new installation has no previous confirmation. If both the history and confirmations are lost, the plugin cannot identify the previous working revision.
 
 For low runtime space, decompression errors or unavailable tools, correct the reported problem and recheck. A successful online or offline package repair removes its matching restoration instructions while keeping the original boot failure visible.
 
@@ -117,7 +119,11 @@ The install/update hook and local checks at 00:17, 06:17, 12:17 and 18:17 use a 
 
 Boot runs offline. The udev rule checks the configured PCI address, exact boot image, running kernel version and GNU build ID. It prepares a RAM copy for the stock reloader and uses a per-device override. Selection is by image and revision. After a known working revision has been confirmed, an unconfirmed replacement falls back to a verified working revision on the next matching boot. Later downloads can enter the cache but must wait for a successful recovery boot before they can run. If the replacement trial cannot be recorded, the loader checks the fallback against the exact boot image, kernel and build ID. Settings and the system log report this decision.
 
-If boot storage could not record a successful recovery, restore write access and select **Confirm working link** while the exact Standard fallback and matching boot image are still in place. This restores the recovery record without another reboot. The failed revision stays blocked. Once the confirmed fallback is running, if no newer revision is pending, check recovery access and use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact. Until the first confirmation for a new image there is no earlier working revision for that image.
+If boot storage could not record a successful recovery, restore write access and select **Confirm working link** while the exact Standard fallback and matching boot image are still in place. This restores the recovery record without another reboot. The failed revision stays blocked. Once the confirmed fallback is running, if no newer revision is pending, check recovery access and use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact.
+
+A retry grants one attempt for the selected PCI address, boot image, failed revision and exact signed module hash. If that package is missing, damaged or changed at boot, the loader selects a verified confirmed fallback. It cannot substitute a different failed revision. When the boot device is writable, the loader consumes the request before binding. If the loader cannot clear a request it stays on the fallback. Repair storage and disable the loader to cancel a pending request before restarting.
+
+Until the first confirmation for a new image there is no earlier working revision for that image.
 
 The plugin code has a separate opt-in signed update check. Native plugin-manager checks use Unraid's normal trust model. The plugin never applies OS updates or initiates a reboot. Published plugins and catalogs use a dedicated release key. Local test builds use separate keys. Install the public plugin through Unraid to switch from a local test build.
 
@@ -134,7 +140,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01g --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02 --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 

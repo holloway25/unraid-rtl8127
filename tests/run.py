@@ -64,6 +64,9 @@ with tempfile.TemporaryDirectory() as td:
     orig=next(m for m in (json.loads(base64.b64decode(r['body'])) for r in remote['records']) if '7.4.1' in m['releases'])
     for file,meta in [('new',dict(orig,revision=orig['revision']+1)),('later',dict(orig,revision=orig['revision']+2)),('wrong',dict(orig,revision=orig['revision']+1,vermagic=orig['vermagic']+' wrong'))]:
         (d/(file+'.json')).write_bytes(package.compact({'records':[package.signed(meta,a.key)]}))
+    # A separately signed, same-revision fixture with a different module hash.
+    changed=dict(orig,revision=orig['revision']+2,sha256='a'*64)
+    (d/'changed.json').write_bytes(package.compact({'records':[package.signed(changed,a.key)]}))
     subprocess.run(['php',ROOT/'tests/boot.php',d],check=True)
     if shutil.which('udevadm') and 'verify' in subprocess.check_output(['udevadm','--help'],text=True):
         rule=subprocess.check_output(['php','-r',r'require $argv[1]; echo \RTL8127\RULE, PHP_EOL;',d/'driver.php'])

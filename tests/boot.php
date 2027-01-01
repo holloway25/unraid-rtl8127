@@ -647,8 +647,16 @@ ok($d->state($id)===['good'=>$revB,'previous'=>0,'trial'=>$next] && $d->current(
 boot('7.4.1');
 $d->early($slot);
 ok($d->active()[2]===$revB,'Repaired history still requires explicit retry');
+$beforeRetry=read($statePath);
 $d->retry();
-ok(read($statePath)===$originalState,'Explicit retry restores normal trial handling');
+ok(read($statePath)===$beforeRetry && $d->current()[0]['revision']===$next &&
+   str_contains($d->status(),'One retry pending'),'Retry keeps the trial barrier and grants one exact attempt');
+reject(fn()=>$d->retry(),'Already queued retry cannot be replaced');
+$d->configure('off');
+$d->configure($slot);
+ok($d->current()[0]['revision']===$revB,'Disabling the loader revokes a pending retry');
+// Restore the independent low-space test to a first replacement attempt.
+save($statePath,$originalState);
 $d->reply=$all;
 boot('7.4.1');
 $lowSpace=true;
@@ -686,6 +694,59 @@ boot('7.4.1');
 $d->early($slot);
 ok($d->active()[2]===$later && $d->state($id)['trial']===$later && $d->current()[0]['revision']===$revB,
    'New revision gets a fresh recovery barrier');
+$target=read($laterPath);
+$trialPath=dirname($path).'/'.sprintf('%09d.json',$next);
+$intermediate=read($trialPath);
+boot('7.4.1');
+$d->early($slot);
+$barrier=read($statePath);
+ok($d->active()[2]===$revB && $d->current()[0]['revision']===$revB,
+   'Without retry both failed revisions remain blocked');
+foreach (['missing','corrupt','changed','wrong image','wrong slot','wrong hash','intact'] as $case) {
+    $d->retry();
+    $ticket=$d->base.'/recovered/'.$id;
+    $saved=read($ticket);
+    ok(str_contains($saved,$id) && str_contains($saved,$d->decode(obj($target))['sha256']) &&
+       read($statePath)===$barrier && $d->current()[0]['revision']===$later,
+       "$case retry binds the selected image, revision and module while preserving both failures");
+    if ($case==='missing') unlink($laterPath);
+    if ($case==='corrupt') save($laterPath,'damaged');
+    if ($case==='changed') save($laterPath,json_encode(obj(read($root.'/changed.json'))['records'][0]));
+    if ($case==='wrong image') save($ticket,str_replace($id,$other,$saved));
+    if ($case==='wrong hash') save($ticket,substr($saved,0,-64).str_repeat('b',64));
+    if ($case==='wrong slot') save($ticket,str_replace($slot,'0000:09:00.0',$saved));
+    $expected=$case==='intact'?$later:$revB;
+    ok($d->current()[0]['revision']===$expected,"$case retry preview cannot substitute the older failed trial");
+    boot('7.4.1');
+    $d->early($slot);
+    ok($d->active()[2]===$expected && read($statePath)===$barrier &&
+       $d->retryHash($id,$d->state($id))===null,"$case retry spent before binding and never selected revision $next");
+    save($laterPath,$target);
+    boot('7.4.1');
+    $d->early($slot);
+    ok($d->active()[2]===$revB && $d->current()[0]['revision']===$revB,
+       "$case restoring a file cannot reactivate a spent retry");
+}
+foreach ([$trialPath,$laterPath] as $broken) {
+    unlink($statePath);
+    save($broken,'bad');
+    boot('7.4.1');
+    $d->early($slot);
+    $d->confirm();
+    $problem=(int)basename($broken);
+    ok($d->active()[2]===$revB && $d->state($id)['trial']===$later && $d->current()[0]['revision']===$revB &&
+       str_contains($d->status(),"Blocked unverifiable replacement $problem") && str_contains($d->status(),$id),
+       "Damaged replacement $problem cannot prevent reconstruction or release another trial");
+    if ($experiments) {
+        $d->selectExperimental('once');
+        ok(is_file($choice),'Reconstructed history permits matching Experimental on the verified link');
+        $d->standard();
+    }
+    if ($broken===$laterPath) reject(fn()=>$d->retry(),'Damaged newest package cannot be retried');
+    save($trialPath,$intermediate);
+    save($laterPath,$target);
+    ok($d->current()[0]['revision']===$revB,'Repair alone never authorises a failed replacement');
+}
 unlink($laterPath);
 save($statePath,$originalState);
 boot('7.4.1');
@@ -753,6 +814,20 @@ $d->confirm();
 ok($d->state($id)['good']===$next && !isset($d->state($id)['trial']),'Confirmed trial becomes the fallback');
 $statePath=$d->base."/cache/$id/state";
 $valid=read($statePath);
+$predecessor=read($path);
+foreach (['missing','damaged','intact'] as $condition) {
+    unlink($statePath);
+    if ($condition==='missing') unlink($path);
+    elseif ($condition==='damaged') save($path,'bad');
+    else save($path,$predecessor);
+    boot('7.4.1');
+    $d->early($slot);
+    $d->confirm();
+    $prior=$condition==='intact'?$revB:0;
+    ok($d->active()[2]===$next && $d->state($id)===['good'=>$next,'previous'=>$prior] &&
+       ($prior || str_contains($d->status(),"Skipped confirmed predecessor $revB")),
+       "$condition predecessor retains only independently verified history");
+}
 save($statePath,json_encode(['good'=>$next,'trial'=>$next]));
 reject(fn()=>$d->current(),'A trial cannot be its own fallback');
 save($statePath,'{"trial":"invalid"}');
@@ -785,6 +860,21 @@ ok(end($d->loaded)===['6.18.60-Unraid',$revA],'Offline OS rollback');
 save("$root/boot/bzimage",'changed');
 ok(str_contains($d->status(),'Waiting for driver'),'Image changed after preflight');
 save(dirname($d->rule).'/other.rules','preserve');
+unlink($d->base.'/driver.php');
+check(rename("$root/boot","$root/lost"),'Cannot detach test boot');
+reject(fn()=>$d->configure('off'),'Disable refuses missing boot storage');
+check(rename("$root/lost","$root/boot"),'Cannot restore test boot');
+ok($d->slot()===$slot && is_file($d->rule),'Storage outage retains configuration');
+$d->configure('off');
+$d->configure('off');
+ok($d->slot()==='' && !is_file($d->rule),'Repeated disable with missing boot loader clears slot and rule');
+reject(fn()=>$d->configure($slot),'Missing boot loader still blocks enable');
+check(rename($d->base,"$root/partial"),'Cannot prepare partial installation');
+save($d->rule,RULE."\n");
+$d->configure('off');
+$d->autoPlugin(false);
+ok(!file_exists($d->base) && !file_exists($d->rule),'Missing plugin directory is not recreated by cleanup');
+check(rename("$root/partial",$d->base),'Cannot restore fixture');
 $d->configure('off');
 $d->onAdd($slot);
 ok(!file_exists($d->run.'/error'),'Disabled event ignored');
