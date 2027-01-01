@@ -49,7 +49,7 @@ try {
 finally { if (isset($rtlLock) && is_resource($rtlLock)) fclose($rtlLock); }
 try { $rtlText=$rtl->status($rtlCanRetry); }
 catch (\Throwable $err) { $rtlText='Cannot verify status. '.$err->getMessage(); $rtlCanRetry=false; }
-$rtlSelected=is_file($rtl->base.'/selection');
+$rtlSelected=is_file($rtl->base.'/selection') || is_file($rtl->run.'/cancel-pending');
 $rtlTesting=false;
 $rtlChoiceError='';
 try {

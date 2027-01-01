@@ -35,6 +35,14 @@ check(str_contains($html,'value="experimental"') && str_contains($html,'value="e
 check(str_contains(page('enable-experimental','yes','stale'),'renew the session'),'CSRF check failed');
 check(str_contains(page('enable-experimental'),'Confirm the trial precautions'),'Missing acknowledgement accepted');
 check(!is_file($d->base.'/selection'),'Rejected request changed selection');
+save($d->run.'/cancel-pending','unreadable');
+$html=page('enable-experimental','yes');
+check(str_contains($html,'cancellation pending') && str_contains($html,'Use Standard on next boot') &&
+      !str_contains($html,'value="experimental"') && !is_file($d->base.'/selection'),
+      'Unknown cancellation must offer Standard even without a readable selection');
+check(str_contains(page('standard'),'Standard selected') && !is_file($d->run.'/cancel-pending'),
+      'Explicit cancellation failed');
+echo "PASS Settings resolves unknown cancellation with explicit Standard\n";
 check(str_contains(page('enable-experimental','yes'),'Use Standard on next boot'),'Enable failed');
 check($standard===$d->active(),'Enable changed the running driver');
 $first=restartFixture($d);

@@ -133,6 +133,20 @@ class Discovery(unittest.TestCase):
         self.data[FEED][0]['sha256']='b'*64
         with self.assertRaises(ValueError): self.rows()
 
+    def test_consistent_archive_sizes(self):
+        for source,v in [('Updater',self.version),('USB Creator',self.older)]:
+            for with_url in (True,False):
+                with self.subTest(source=source,with_url=with_url):
+                    row=self.entry(v)
+                    if not with_url: del row['url']
+                    self.data[FEED]=[row]
+                    row['size']=str(len(self.content)+1)
+                    with self.assertRaisesRegex(ValueError,source): self.rows()
+                    row['size']=str(len(self.content))
+                    self.assertIn(v,[r['version'] for r in self.rows()])
+                    row['size']=None
+                    self.assertIn(v,[r['version'] for r in self.rows()])
+
     def test_size_limit_precedes_download(self):
         row=self.entry(self.version)
         with tempfile.TemporaryDirectory() as root, patch('releases.subprocess.run') as run:

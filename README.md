@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.01e** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.01f** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -40,7 +40,7 @@ Restart manually when ready. No button changes the running driver. If the first 
 
 The first normal boot event for the selected adapter tries to consume a new request, even if the device is busy or the kernel does not match. If removal fails, the loader rejects Experimental for that boot and continues with verified Standard when possible. Duplicate device events cannot repeat the attempt. Safe Mode and unrelated events leave the request in place. A changed PCI address requires fresh confirmation. The plugin retains cached packages for rollback.
 
-**If Settings reports cancellation pending**, repair boot storage before restarting. Choose **Use Standard on next boot** or **Check for drivers** and verify the warning has cleared. Installation and scheduled checks also retry cleanup, even when the network is down. If boot storage will accept neither removal nor replacement, the old request can survive a power cycle. The per-boot block lasts only until restart.
+**If Settings reports cancellation pending**, repair boot storage before restarting. Choose **Use Standard on next boot** and verify the warning has cleared. If the original request could be identified, installation and driver checks can also finish cleanup automatically, even offline. If its identity was unreadable, only explicit Standard selection resolves the warning. If boot storage will accept neither removal nor replacement, the old request can survive a power cycle. The per-boot block lasts only until restart.
 
 A different boot image, a changed Standard revision or a mismatched trial package invalidates the choice when evaluated. If a newer Experimental build replaces a running one-boot trial, **Keep Experimental** disappears. Return to Standard and select the new version separately. The normal update catalog contains only Standard records. Experimental packages ship in the plugin itself. A new kernel can receive Standard support before a matching Experimental build is reviewed.
 
@@ -91,7 +91,7 @@ If a verified Standard fallback is missing or damaged, the plugin blocks an unco
     php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php status
     ~~~
 
-4. Check the verified boot choice and recovery access before any manual restart. The restore command verifies signed package records and imports only the confirmed Standard revision for that image. It leaves the running driver, other images and failed-revision history unchanged. If the catalog lacks that revision, select a different historical release. Never edit the state file to bypass recovery.
+4. Check the verified boot choice and recovery access before any manual restart. The restore command verifies signed package records and imports only the confirmed Standard revision for that image. It leaves the running driver, other images and failed-revision history unchanged. If the catalog lacks that revision, select a different historical release. A successful restore clears the matching repair instructions and keeps the time of the last refresh. Invalid history on another image is reported separately and blocks boot selection for that image. Scheduled plugin checks can still run. Never edit the state file to bypass recovery.
 
 After a failed Standard replacement, boot the verified fallback and check the link. **Confirm working link** permits selection of a matching Experimental package again. The failed Standard revision stays blocked until an explicit retry or successful later Standard update.
 
@@ -107,7 +107,7 @@ The install/update hook and local checks at 00:17, 06:17, 12:17 and 18:17 use a 
 
 Boot runs offline. The udev rule checks the configured PCI address, exact boot image, running kernel version and GNU build ID. It prepares a RAM copy for the stock reloader and uses a per-device override. Selection is by image and revision. After a known working revision has been confirmed, an unconfirmed replacement falls back to a verified working revision on the next matching boot. Later downloads can enter the cache but must wait for a successful recovery boot before they can run. If the replacement trial cannot be recorded, the loader checks the fallback against the exact boot image, kernel and build ID. Settings and the system log report this decision.
 
-The failed revision stays blocked. Once the confirmed fallback is running, if no newer revision is pending, check recovery access and use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact. Until the first confirmation for a new image there is no earlier working revision for that image.
+If boot storage could not record a successful recovery, restore write access and select **Confirm working link** while the exact Standard fallback and matching boot image are still in place. This restores the recovery record without another reboot. The failed revision stays blocked. Once the confirmed fallback is running, if no newer revision is pending, check recovery access and use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact. Until the first confirmation for a new image there is no earlier working revision for that image.
 
 The plugin code has a separate opt-in signed update check. Native plugin-manager checks use Unraid's normal trust model. The plugin never applies OS updates or initiates a reboot. Published plugins and catalogs use a dedicated release key. Local test builds use separate keys. Install the public plugin through Unraid to switch from a local test build.
 
@@ -124,7 +124,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01e --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01f --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 

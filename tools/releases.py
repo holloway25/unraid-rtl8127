@@ -78,6 +78,8 @@ def available(fetch=get):
         else:
             if previous.get('url'):
                 check(location(v,previous['url'])==location(v,r['url']),'Updater location differs from feed')
+            if previous.get('size') is not None:
+                check(size_bytes(previous)==size_bytes(r),'Updater archive size differs from feed')
             rows[v]=dict(r,origin='Next')
     for item in usb_rows(channel(USB,{'os_list':[]})['os_list']):
         v=item.get('name','').removeprefix('Unraid ')
@@ -88,8 +90,9 @@ def available(fetch=get):
         check(type(size) is int and 0<size<3*1024**3,'Invalid archive size')
         previous=rows.get(v,{})
         if previous.get('url'):
-            check(location(v,previous['url'])==path and int(previous.get('size') or size)==size,
-                  'Conflicting USB Creator metadata')
+            check(location(v,previous['url'])==path,'Conflicting USB Creator metadata')
+        if previous.get('size') is not None:
+            check(size_bytes(previous)==size,'Conflicting USB Creator archive size')
         if previous.get('public') is False or previous.get('published') is False:
             continue
         if not previous.get('url') or not previous.get('sha256') or not previous.get('size'):

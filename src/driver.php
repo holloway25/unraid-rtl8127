@@ -168,7 +168,20 @@ class Driver {
             $found=$entry;
         }
         check($found!==null,$this->repairHint($id,$revision));
-        return $this->stage(json_encode(['records'=>[$found]],JSON_THROW_ON_ERROR));
+        $n=$this->stage(json_encode(['records'=>[$found]],JSON_THROW_ON_ERROR));
+        // An offline repair is not a refresh. Retain its timestamp, package
+        // count and any diagnostics for other images, including older logs.
+        $hint='. '.$this->repairHint($id,$revision);
+        foreach (['refresh','error'] as $name) {
+            $path=$this->run.'/'.$name;
+            $text=@file_get_contents($path);
+            if ($text!==false && str_contains($text,$hint)) {
+                $updated=str_replace($hint,'',$text);
+                if ($name==='error') $updated.='. Fallback restored since this boot attempt.';
+                save($path,$updated);
+            }
+        }
+        return $n;
     }
     function fetch(): string {
         return run(['/usr/bin/curl','-q','-fsS','--proto','=https','--connect-timeout','5','--max-time','40','--max-filesize','16777216',URL],16777216);
@@ -246,7 +259,13 @@ class Driver {
             $msg="$n new or repaired packages";
             foreach (obj($json)['records'] as $entry) {
                 $id=$this->decode($entry)['image'];
-                $good=$this->state($id)['good']??0;
+                // This is an advisory check after the entire signed batch
+                // passed staging. Boot selection still requires valid history.
+                try { $good=$this->state($id)['good']??0; }
+                catch (\RuntimeException $e) {
+                    $msg.=". Image $id: ".$e->getMessage();
+                    continue;
+                }
                 if (!$good) continue;
                 try { $this->cachedStandard($id,$good); }
                 catch (\Throwable) { $msg.=". ".$this->repairHint($id,$good); }
@@ -420,7 +439,10 @@ class Driver {
     function standard(): void {
         $path=$this->base.'/selection';
         if (file_exists($path) || is_link($path)) check(@unlink($path),'Cannot clear Experimental selection');
-        @unlink($this->run.'/cancel-pending');
+        if (is_file($this->run.'/cancel-pending')) {
+            check(@unlink($this->run.'/cancel-pending'),'Cannot clear pending cancellation marker');
+            $this->fallbackNotice('Experimental selection cleared after storage recovery. Standard selected.');
+        }
     }
     function cancellationFailed(): void {
         $path=$this->base.'/selection';
@@ -437,16 +459,18 @@ class Driver {
         $marker=$this->run.'/cancel-pending';
         if (!is_file($marker)) return;
         $path=$this->base.'/selection';
-        // A later, deliberate selection must not be removed by this retry.
+        // With no reliable original fingerprint, a later read cannot tell
+        // the original from a replacement. Only explicit Standard may clear it.
+        $original=@file_get_contents($marker);
+        if (!is_string($original) || !preg_match('/\A[a-f0-9]{64}\z/',$original)) return;
         $hash=@hash_file('sha256',$path);
         if ($hash===false && is_file($path)) return;
-        if ($hash!==false && $hash!==@file_get_contents($marker)) {
+        if ($hash!==false && $hash!==$original) {
             @unlink($marker);
             return;
         }
         try { $this->standard(); }
         catch (\Throwable) { return; }
-        $this->fallbackNotice('Experimental selection cleared after storage recovery. Standard selected.');
     }
     function checkActiveChoice(array $active,array $expected,bool $keep): void {
         check($active[1]===$expected['image'] && $active[2]===$expected['revision'] &&
@@ -456,6 +480,7 @@ class Driver {
     }
     function selectExperimental(string $mode): void {
         check(in_array($mode,['once','enable','keep'],true),'Invalid Experimental mode');
+        check(!is_file($this->run.'/cancel-pending'),'Select Standard to finish the pending cancellation first');
         $keep=$mode==='keep';
         $this->loaderReady();
         $active=$this->active();
@@ -466,7 +491,6 @@ class Driver {
         [$trial]=$this->experimental($standard);
         $this->checkActiveChoice($active,$keep ? $trial : $standard,$keep);
         save($this->base.'/selection',json_encode([$slot,$id,$trial['sha256'],$mode]));
-        @unlink($this->run.'/cancel-pending');
     }
     function takeSelection(): ?array {
         $path=$this->base.'/selection';
@@ -638,14 +662,20 @@ class Driver {
               $cached['kernel']===$kernel && $cached['build_id']===buildId(read($this->root.'/sys/kernel/notes')),
               'Active driver no longer matches the cached package');
         $state=$this->state($id);
+        $recovering=isset($state['trial']) && $state['good']===$rev;
+        if ($recovering)
+            check(sha($this->bootImage())===$id,'Recovery confirmation requires the matching boot image');
         if (($state['good']??0)<$rev) {
             $previous=isset($state['good']) ? $this->choose($id,$kernel,$cached['build_id'],true)[0]['revision'] : 0;
             save($this->base."/cache/$id/state",json_encode(['good'=>$rev,'previous'=>$previous]));
         }
         $this->remember($slot,$id,$rev,$hash);
-        if (($state['good']??0)===$rev && $this->recovered($id,$state)) {
-            // Link confirmation must not release the failed Standard revision.
+        if ($recovering) {
+            // The fallback boot may have run out of space before writing its
+            // marker. Recreate it without releasing the failed revision.
             save($this->base.'/recovered/'.$id,$this->recoveryToken($state)."\nconfirmed");
+            if (str_starts_with((string)@file_get_contents($this->run.'/fallback'),'Recovery not recorded.'))
+                @unlink($this->run.'/fallback');
         }
     }
     function retryTarget(): array {

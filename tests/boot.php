@@ -7,6 +7,10 @@ function unlink(string $path): bool {
     if (($GLOBALS['cannotDeleteChoice']??false) && str_ends_with($path,'/selection')) return false;
     return \unlink($path);
 }
+function hash_file(string $algo,string $file): string|false {
+    if (($GLOBALS['hashFault']??false) && str_ends_with($file,'/selection')) return false;
+    return \hash_file($algo,$file);
+}
 function disk_free_space(string $dir): float|false {
     if (($GLOBALS['lowSpace']??false) && str_contains($dir,'/boot/')) return 1024;
     return \disk_free_space($dir);
@@ -202,6 +206,21 @@ if (obj(read("$root/seed.json"))['experimental']??[]) {
 }
 $d->confirm();
 $id=sha("$root/boot/bzimage");
+// A corrupt offline image must remain blocked without stopping scheduled updates.
+$other=$d->decode($a)['image'];
+$otherState=$d->base."/cache/$other/state";
+$oldState=read($otherState);
+save($otherState,'invalid');
+$d->autoPlugin(true);
+$d->reply=$future;
+ok(read($d->pluginUpdate($d->refresh()))==='future','Scheduled update survives unrelated invalid recovery history');
+ok(str_contains(read($d->run.'/refresh'),$other.': Invalid recovery state') &&
+   str_contains($d->status(),$other) && $d->current()[0]['image']===$id && read($otherState)==='invalid',
+   'Refresh names the damaged image and leaves both histories alone');
+reject(fn()=>$d->choose($other),'Damaged image remains blocked at boot');
+$d->autoPlugin(false);
+$d->reply=$all;
+save($otherState,$oldState);
 $experiments=obj(read("$root/seed.json"))['experimental']??[];
 if ($experiments) {
     $bundle=$d->base.'/experimental.json';
@@ -211,6 +230,28 @@ if ($experiments) {
     $record=$experiments[$id];
     $trial=$d->decode($record,2);
     foreach (['once','enable'] as $request) {
+        $d->selectExperimental($request);
+        $originalChoice=read($choice);
+        boot('7.4.1');
+        $cannotDeleteChoice=$lowSpace=$hashFault=true;
+        $d->onAdd($slot);
+        $cannotDeleteChoice=$lowSpace=$hashFault=false;
+        ok(read($d->run.'/cancel-pending')==='unreadable' && !isset($d->active()[5]),
+           "$request combined storage fault boots Standard with unknown identity");
+        $d->retryCancellation();
+        $d->refresh();
+        ok(str_contains($d->status(),'cancellation pending') && read($choice)===$originalChoice,
+           "$request becoming readable cannot silently dismiss cancellation");
+        reject(fn()=>$d->selectExperimental($request),"$request cannot bypass unresolved cancellation");
+        save($d->run.'/cancel-pending','truncated');
+        $d->retryCancellation();
+        ok(str_contains($d->status(),'cancellation pending'),"$request damaged marker still requires Standard");
+        $d->standard();
+        ok(!is_file($choice) && !is_file($d->run.'/cancel-pending') && is_file($d->run.'/attempted'),
+           "$request explicit Standard clears the request without permitting another boot attempt");
+        boot('7.4.1');
+        $d->early($slot);
+        ok(!isset($d->active()[5]) && !is_file($choice),"$request stays Standard on the next boot");
         foreach ([false,true] as $readOnly) {
             $d->selectExperimental($request);
             $savedChoice=read($choice);
@@ -451,6 +492,10 @@ foreach (['damaged','missing'] as $type) {
     $hint="Restore signed Standard revision $revB for image $id";
     ok(str_contains(read($d->run.'/refresh'),$hint) && str_contains($d->status(),$hint),
        "A newer-only catalog reports the exact $type fallback");
+    $otherWarning=$d->repairHint($other,$revA);
+    $refreshLog=read($d->run.'/refresh');
+    save($d->run.'/refresh',$refreshLog.'. '.$otherWarning);
+    save($d->run.'/error','Boot failed. '.$d->repairHint($id,$revB));
     reject(fn()=>$d->restore($root.'/new.json',$id,$revB),'Newer-only recovery catalog cannot supply the fallback');
     reject(fn()=>$d->restore($root.'/new.json',$id,$next),'An unconfirmed revision cannot be imported as confirmed');
     save("$root/bad-restore.json",json_encode(['records'=>[$bad]]));
@@ -460,6 +505,11 @@ foreach (['damaged','missing'] as $type) {
     reject(fn()=>$d->current(),'Refused recovery leaves replacement blocked');
     ok($d->restore($root.'/remote.json',$id,$revB)===1 && $d->state($id)===$history &&
        $d->current()[0]['revision']===$next,"Offline import repairs only the $type signed fallback without promotion");
+    $expected=explode('. Restore signed Standard',$refreshLog)[0].'. '.$otherWarning;
+    ok(read($d->run.'/refresh')===$expected && !str_contains($d->status(),$hint) &&
+       str_contains($d->status(),$otherWarning) && str_contains($d->status(),'Boot failed'),
+       "Repair of $type fallback clears only its own hint and retains the refresh time");
+    unlink($d->run.'/error');
     ok($d->restore($root.'/remote.json',$id,$revB)===0,'Repeat recovery is a no-op');
 }
 ok(!$d->notices && !str_contains($d->status(),'Restart required'),'Same binary in a new revision stays quiet');
@@ -546,13 +596,39 @@ ok(($d->state($id)['trial']??0)===$next && $d->state($id)['good']===$revB,'Catal
 copy("$root/7.4.0.bzimage","$root/boot/bzimage");
 reject(fn()=>$d->retry(),'Retry never resets an unrelated pending image');
 boot('7.4.1');
+$lowSpace=true;
 $d->early($slot);
+$failedState=$d->state($id);
+ok(!$d->recovered($id,$failedState) && str_contains($d->status(),'Recovery not recorded'),
+   'Low space leaves the running fallback without a completion marker');
+reject(fn()=>$d->confirm(),'Cannot claim confirmation while recovery storage is full');
+$lowSpace=false;
+copy("$root/7.4.0.bzimage","$root/boot/bzimage");
+reject(fn()=>$d->confirm(),'An unrelated pending boot image cannot complete recovery');
+copy("$root/7.4.1.bzimage","$root/boot/bzimage");
+save("$dev/net/eth5/carrier","0");
+reject(fn()=>$d->confirm(),'Missing carrier cannot repair recovery');
+save("$dev/net/eth5/carrier","1");
+unlink("$dev/driver");
+reject(fn()=>$d->confirm(),'Detached driver cannot repair recovery');
+symlink('mock/r8127',"$dev/driver");
+save($module,'changed');
+reject(fn()=>$d->confirm(),'Changed module cannot repair recovery');
+save($module,$moduleBytes);
+ok(!$d->recovered($id,$failedState),'Rejected confirmations preserve the missing marker');
 ok(end($d->loaded)[1]===$revB,'Unconfirmed update returns to last confirmed revision');
 $d->status($canRetry);
 ok($canRetry,'Retry is available after verified fallback');
+if ($experiments) reject(fn()=>$d->selectExperimental('once'),'Missing recovery marker blocks Experimental');
+$d->confirm();
+ok($d->recovered($id,$failedState,true) && $d->state($id)===$failedState &&
+   !str_contains($d->status(),'Recovery not recorded'),'Exact fallback confirmation repairs the marker without reboot');
 if ($experiments) {
+    $d->selectExperimental('once');
+    ok(is_file($choice),'Repaired confirmation immediately allows a matching trial');
+    $d->standard();
+    save($d->base.'/recovered/'.$id,$d->recoveryToken($failedState));
     reject(fn()=>$d->selectExperimental('once'),'Recovered link needs fresh confirmation');
-    $failedState=$d->state($id);
     $d->confirm();
     ok($d->state($id)===$failedState && $d->current()[0]['revision']===$revB,
        'Explicit link confirmation preserves the failed revision barrier');

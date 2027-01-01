@@ -1,4 +1,18 @@
-# Release review for 2027.01.01e
+# Release review for 2027.01.01f
+
+All five findings were reproduced against 2027.01.01e in isolation. The four Standard and four Experimental driver records are unchanged. Standard remains the default.
+
+| Finding | Fix and regression coverage |
+| --- | --- |
+| P3-01 | Both activation modes fall back to Standard when storage rejects removal and replacement. If the original fingerprint is unavailable, automatic retries preserve the warning and require an explicit Standard choice. Settings offers this action even when the selection is missing. Resolve the warning before rebooting. |
+| P3-02 | The refresh report isolates invalid histories by image after signed staging. The scheduled update path accepts a verified newer plugin while the damaged image stays blocked. |
+| P4-01 | Confirming the exact running fallback can recreate a missing recovery record after storage recovers. An image mismatch, changed module, detached driver or missing carrier prevents repair. The failed revision stays blocked. |
+| P4-02 | [Offline recovery](README.md#offline-recovery) clears matching repair advice for both missing and damaged packages. The refresh timestamp and unrelated warnings survive. |
+| P5-01 | Discovery checks archive sizes against both Next and USB Creator even if the index omits the URL. Equal numeric and string sizes agree. A missing size can still be supplied by the other channel. |
+
+Local tests passed 279 combined package and simulated boot checks, 138 Standard-only checks, 21 discovery tests and six negative release tests. Isolated Unraid tests cover signed upgrades, native upgrades and catalog refreshes on all four images. Binding was simulated. Testing on a physical RTL8127ATF SFP+ adapter remains pending.
+
+## Release review for 2027.01.01e
 
 This plugin update preserves all four Standard and four Experimental package records from 2027.01.01d. Standard remains the default. Physical adapter testing is pending.
 
