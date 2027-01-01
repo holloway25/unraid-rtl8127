@@ -23,7 +23,8 @@ if (($page['Menu']??'')!=='OtherSettings' || ($page['Title']??'')!=='Realtek RTL
 ob_start();
 eval('?>'.parse_text($page['text']));
 $settings=ob_get_clean();
-if (!str_contains($settings,'verified locally') || !str_contains($settings,'RTL8127ATF SFP+')) {
+if (!str_contains($settings,'verified locally') || !str_contains($settings,'RTL8127ATF SFP+') ||
+    !str_contains($settings,'disabled>Try Experimental for one boot') || is_file('/boot/config/plugins/unraid-rtl8127/selection')) {
     throw new RuntimeException('Broken settings content');
 }
 echo "PASS Installed Plugins row, network icon, Settings link and page\n";

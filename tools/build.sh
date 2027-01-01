@@ -59,8 +59,13 @@ for trial in 1 2; do
     tar -xf r8127-11.017.02.tar.bz2 -C "$dest"
     M="$dest/r8127-11.017.02/src"
     diff -qr --exclude=.git --exclude=README.md --exclude=Makefile_linux24x mirror-11.017.02 "$M"
-    kmake M="$M" KCFLAGS="-fmacro-prefix-map=$K/=linux/" modules
     cmp "$M/r8127_fiber.c" mirror-11.017.02/r8127_fiber.c
+    if [[ $# == 2 && $2 == --trial ]]; then
+        patch -d "$M" --batch --forward --fuzz=0 -p1 < "$TOOLS/../trial/r8127-11.017.02.patch"
+    elif [[ $# != 1 ]]; then
+        exit 2
+    fi
+    kmake M="$M" KCFLAGS="-fmacro-prefix-map=$K/=linux/" modules
     grep -F r8127_fiber.o "$M/r8127.mod"
     cp "$M/r8127.ko" "test$trial-r8127.ko"
     sha256sum "test$trial-r8127.ko"

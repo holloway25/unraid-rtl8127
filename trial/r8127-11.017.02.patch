@@ -1,0 +1,950 @@
+--- a/r8127.h
++++ b/r8127.h
+@@ -2263,6 +2263,8 @@
+ #endif
+         R8127_FLAG_SHUTDOWN,
+         R8127_FLAG_SUSPEND,
++        R8127_FLAG_NAPI_ACTIVE,
++        R8127_FLAG_RING_RETRY, /* Holloway, 2026-12-31: no RX until refill */
+         R8127_FLAG_MAX
+ };
+ 
+--- a/r8127_fiber.c
++++ b/r8127_fiber.c
+@@ -32,6 +32,7 @@
+  ***********************************************************************************/
+ 
+ #include <linux/pci.h>
++#include <linux/sfp.h>
+ #include <linux/mii.h>
+ 
+ #include "r8127.h"
+@@ -132,96 +133,47 @@
+         return (u8)rtl8127_mac_ocp_read(tp, R8127_SDS_IIC_DATA_CMD);
+ }
+ 
+-static void
+-rtl8127_sds_If_i2c_send_cmd(struct rtl8127_private *tp, u8 rw, u8 stop_en,
+-                            u8 restart_en)
+-{
+-        u16 data;
+-
+-        rtl8127_sds_If_i2c_wait_cmd_done(tp);
+-
+-        data = 0;
+-        if (rw == R8127_SDS_IIC_READ_OPERATION)
+-                data |= R8127_SDS_IIC_CMD_READ;
+-        if (stop_en == R8127_SDS_IIC_WI_STOP)
+-                data |= R8127_SDS_IIC_CMD_STOP;
+-        if (restart_en == R8127_SDS_IIC_WI_RESTART)
+-                data |= R8127_SDS_IIC_CMD_RESTART;
+-
+-        rtl8127_mac_ocp_write(tp, R8127_SDS_IIC_DATA_CMD, data);
+-}
+-
+-static void
+-rtl8127_sds_If_i2c_send_data(struct rtl8127_private *tp, u8 *wdata, u16 len, u8 stop_en)
+-{
+-        u16 data;
+-
+-        if (!wdata)
+-                return;
+-
+-        while (len) {
+-                rtl8127_sds_If_i2c_wait_cmd_done(tp);
+-
+-                data = *wdata;
+-                if (len == 1 && stop_en == R8127_SDS_IIC_WI_STOP)
+-                        data |= R8127_SDS_IIC_CMD_STOP;
+-                rtl8127_mac_ocp_write(tp, R8127_SDS_IIC_DATA_CMD, data);
+-
+-                len--;
+-                wdata++;
+-        }
+-}
+-
+-static u8
++/* Holloway, 2026-12-31: keep a timeout distinct from a valid 0xff. */
++static int
+ rtl8127_sds_If_i2c_read_byte(struct rtl8127_private *tp, u8 addr)
+ {
+-        u32 timeout = 0, waitcount = 10000;
+-        u8 data;
+-
+-        rtl8127_sds_If_i2c_send_data(tp, &addr, 1, R8127_SDS_IIC_WO_STOP);
+-        rtl8127_sds_If_i2c_send_cmd(tp, R8127_SDS_IIC_READ_OPERATION, R8127_SDS_IIC_WI_STOP, R8127_SDS_IIC_WI_RESTART);
+-        while (rtl8127_sds_If_i2c_rx_full_flag(tp) == 0 && timeout++ < waitcount)
++        unsigned int retry;
++
++        if (!rtl8127_sds_If_i2c_wait_cmd_done(tp))
++                return -ETIMEDOUT;
++        rtl8127_mac_ocp_write(tp, R8127_SDS_IIC_DATA_CMD, addr);
++        if (!rtl8127_sds_If_i2c_wait_cmd_done(tp))
++                return -ETIMEDOUT;
++        rtl8127_mac_ocp_write(tp, R8127_SDS_IIC_DATA_CMD,
++                              R8127_SDS_IIC_CMD_READ | R8127_SDS_IIC_CMD_STOP |
++                              R8127_SDS_IIC_CMD_RESTART);
++
++        for (retry = 0; retry < 10000; retry++) {
++                if (rtl8127_sds_If_i2c_rx_full_flag(tp))
++                        return rtl8127_sds_If_i2c_data_cmd_read_byte(tp);
+                 udelay(1);
+-
+-        if (timeout < waitcount)
+-                data = rtl8127_sds_If_i2c_data_cmd_read_byte(tp);
+-        else
+-                data = U8_MAX;
+-
+-        return data;
+-}
+-
+-bool
++        }
++        return -ETIMEDOUT;
++}
++
++int
+ rtl8127_sds_If_i2c_is_10g_sfp_cap(struct rtl8127_private *tp)
+ {
+-        u32 br_nom, base_br_nom, ext_br_max;
+-        bool b10gSfp;
++        int rate, unit = 100;
+ 
+         rtl8127_sds_If_i2c_Init(tp);
+-
+-        base_br_nom = rtl8127_sds_If_i2c_read_byte(tp, 0x0c);
+-        ext_br_max = rtl8127_sds_If_i2c_read_byte(tp, 0x42);
+-
++        rate = rtl8127_sds_If_i2c_read_byte(tp, 0x0c);
++        if (rate == U8_MAX) {
++                unit = 250;
++                rate = rtl8127_sds_If_i2c_read_byte(tp, 0x42);
++        }
+         rtl8127_sds_If_i2c_disable(tp);
+-
+-        if (base_br_nom == U8_MAX)
+-                br_nom = ext_br_max * 250;
+-        else
+-                br_nom = base_br_nom * 100;
+-
+-        if (br_nom < 10000)
+-                b10gSfp = false;
+-        else
+-                b10gSfp = true;
+-
+-        return b10gSfp;
+-}
+-
+-static bool
+-rtl8127_sds_If_i2c_is_sff_8472_comp(struct rtl8127_private *tp)
+-{
+-        return tp->HwSerDesSfpCap == SPEED_10000 ? true : false;
+-}
++        if (rate < 0)
++                return rate;
++
++        return rate * unit >= 10000;
++}
++
+ 
+ // sds address
+ #define R8127_SDS_8127_CMD 0x2348
+@@ -497,10 +449,16 @@
+         u32 cap;
+ 
+         if (tp->autoneg == AUTONEG_ENABLE) {
+-                if (rtl8127_sds_If_i2c_is_10g_sfp_cap(tp))
+-                        cap = SPEED_10000;
+-                else
+-                        cap = SPEED_1000;
++                int result = rtl8127_sds_If_i2c_is_10g_sfp_cap(tp);
++
++                if (result < 0) {
++                        rtl8127_sds_phy_enable_mod_abs_pin_8127(tp, true);
++                        /* The previous setting may have been lost in a reset. */
++                        tp->HwSerDesSfpCap = SPEED_UNKNOWN;
++                        tp->sds_sfp_connected = false;
++                        return;
++                }
++                cap = result ? SPEED_10000 : SPEED_1000;
+         } else {
+                 cap = tp->speed;
+         }
+@@ -599,8 +557,13 @@
+         _rtl8127_sds_If_i2c_Init(tp, dev_addr);
+ 
+         while (byte_cnt > 0) {
+-                *user_data = rtl8127_sds_If_i2c_read_byte(tp, addr);
+-                user_data++;
++                int byte = rtl8127_sds_If_i2c_read_byte(tp, addr);
++
++                if (byte < 0) {
++                        rc = byte;
++                        break;
++                }
++                *user_data++ = byte;
+                 addr++;
+                 byte_cnt--;
+         }
+@@ -610,91 +573,83 @@
+         return rc;
+ }
+ 
++/* Holloway, 2026-12-31: use the module declaration, independent of link
++ * speed. The controller accesses A2 directly, without address switching. */
+ int rtl8127_get_module_info(struct net_device *netdev,
+                             struct ethtool_modinfo *modinfo)
+ {
+         struct rtl8127_private *tp = netdev_priv(netdev);
++        unsigned long flags;
++        u8 info[SFP_SFF8472_COMPLIANCE - SFP_DIAGMON + 1];
++        int ret;
+ 
+         if (!HW_FIBER_MODE_ENABLED(tp) || !rtl8127_sds_sfp_connected_8127(tp))
+                 return -EIO;
+ 
+-        if (rtl8127_sds_If_i2c_is_sff_8472_comp(tp)) {
++        r8127_spin_lock(&tp->phy_lock, flags);
++        ret = rtl8127_read_sfp_module_eeprom(tp, R8127_IIC_DEV_ADDR,
++                                            SFP_DIAGMON, sizeof(info), info);
++        r8127_spin_unlock(&tp->phy_lock, flags);
++        if (ret)
++                return ret;
++        if (!rtl8127_sds_sfp_connected_8127(tp))
++                return -EIO;
++
++        if (info[SFP_SFF8472_COMPLIANCE - SFP_DIAGMON] &&
++            !(info[0] & SFP_DIAGMON_ADDRMODE)) {
+                 modinfo->type = ETH_MODULE_SFF_8472;
+                 modinfo->eeprom_len = ETH_MODULE_SFF_8472_LEN;
+         } else {
+                 modinfo->type = ETH_MODULE_SFF_8079;
+                 modinfo->eeprom_len = ETH_MODULE_SFF_8079_LEN;
+         }
+-
+         return 0;
+ }
+ 
+ int rtl8127_get_module_eeprom(struct net_device *netdev,
+-                              struct ethtool_eeprom *ee,
+-                              u8 *data)
++                              struct ethtool_eeprom *ee, u8 *data)
+ {
+         struct rtl8127_private *tp = netdev_priv(netdev);
+-        unsigned int start_addr, xfer_size = 0;
+-        u8 *user_data = data;
++        struct ethtool_modinfo info = {};
++        unsigned int pos, left;
+         unsigned long flags;
+-        int ret = -EIO;
+-
+-        if (!ee || !ee->len || !data)
++        int ret;
++
++        if (!ee || !ee->len || !data || ee->offset >= ETH_MODULE_SFF_8472_LEN ||
++            ee->len > ETH_MODULE_SFF_8472_LEN - ee->offset)
+                 return -EINVAL;
+ 
+-        start_addr = ee->offset;
+-
+-        if (!HW_FIBER_MODE_ENABLED(tp) || !rtl8127_sds_sfp_connected_8127(tp))
++        pos = ee->offset;
++        left = ee->len;
++        if (!HW_FIBER_MODE_ENABLED(tp))
+                 return -EIO;
+-
+-        /* Read A0 section */
+-        if (start_addr < ETH_MODULE_SFF_8079_LEN) {
+-                /* Limit transfer size to the A0 section boundary */
+-                if (start_addr + ee->len > ETH_MODULE_SFF_8079_LEN)
+-                        xfer_size = ETH_MODULE_SFF_8079_LEN - start_addr;
+-                else
+-                        xfer_size = ee->len;
+-
++        if (pos + left > ETH_MODULE_SFF_8079_LEN) {
++                ret = rtl8127_get_module_info(netdev, &info);
++                if (ret)
++                        return ret;
++                if (pos + left > info.eeprom_len)
++                        return -EINVAL;
++        }
++
++        /* Release the PHY lock between short transfers. Never wrap A0 into
++         * A2 or perform a zero-length access at the 256-byte boundary. */
++        while (left) {
++                u8 dev_addr = pos < ETH_MODULE_SFF_8079_LEN ?
++                              R8127_IIC_DEV_ADDR : R8127_IIC_DEV_ADDR2;
++                unsigned int offset = pos % ETH_MODULE_SFF_8079_LEN;
++                unsigned int len = min(left, 16U);
++
++                len = min(len, (unsigned int)ETH_MODULE_SFF_8079_LEN - offset);
++                if (!rtl8127_sds_sfp_connected_8127(tp))
++                        return -EIO;
+                 r8127_spin_lock(&tp->phy_lock, flags);
+-                ret = rtl8127_read_sfp_module_eeprom(tp, R8127_IIC_DEV_ADDR,
+-                                                     start_addr, xfer_size,
+-                                                     user_data);
++                ret = rtl8127_read_sfp_module_eeprom(tp, dev_addr, offset, len, data);
+                 r8127_spin_unlock(&tp->phy_lock, flags);
+-
+-                if (ret) {
+-                        netif_err(tp, drv, tp->dev,
+-                                  "Failed to read from SFP+ module EEPROM\n");
+-                        ret = -EINVAL;
+-                        goto exit;
+-                }
+-
+-                user_data += xfer_size;
+-                start_addr += xfer_size;
+-        }
+-
+-        /* Read A2 section */
+-        if ((start_addr >= ETH_MODULE_SFF_8079_LEN) &&
+-            (start_addr < ETH_MODULE_SFF_8472_LEN)) {
+-                xfer_size = ee->len - xfer_size;
+-                /* Limit transfer size to the A2 section boundary */
+-                if (start_addr + xfer_size > ETH_MODULE_SFF_8472_LEN)
+-                        xfer_size = ETH_MODULE_SFF_8472_LEN - start_addr;
+-                start_addr -= ETH_MODULE_SFF_8079_LEN;
+-
+-                r8127_spin_lock(&tp->phy_lock, flags);
+-                ret = rtl8127_read_sfp_module_eeprom(tp, R8127_IIC_DEV_ADDR2,
+-                                                     start_addr, xfer_size,
+-                                                     user_data);
+-                r8127_spin_unlock(&tp->phy_lock, flags);
+-
+-                if (ret) {
+-                        netif_err(tp, drv, tp->dev,
+-                                  "Failed reading A2 section\n");
+-                        ret = -EINVAL;
+-                        goto exit;
+-                }
+-        }
+-
+-exit:
+-        return ret;
+-}
++                if (ret)
++                        return ret;
++                data += len;
++                pos += len;
++                left -= len;
++        }
++        return rtl8127_sds_sfp_connected_8127(tp) ? 0 : -EIO;
++}
+--- a/r8127_fiber.h
++++ b/r8127_fiber.h
+@@ -51,7 +51,8 @@
+                                 u16 reg, u16 val);
+ void rtl8127_hw_fiber_phy_config(struct rtl8127_private *tp);
+ bool rtl8127_check_fiber_mode_support(struct rtl8127_private *tp);
+-bool rtl8127_sds_If_i2c_is_10g_sfp_cap(struct rtl8127_private *tp);
++/* Holloway, 2026-12-31: negative values report a read error. */
++int rtl8127_sds_If_i2c_is_10g_sfp_cap(struct rtl8127_private *tp);
+ bool rtl8127_sds_sfp_connected_8127(struct rtl8127_private *tp);
+ void _rtl8127_set_sds_phy_caps_8127(struct rtl8127_private *tp, u32 cap);
+ int rtl8127_get_module_info(struct net_device *netdev,
+--- a/r8127_n.c
++++ b/r8127_n.c
+@@ -313,7 +313,6 @@
+ static int rtl8127_rx_interrupt(struct net_device *, struct rtl8127_private *, struct rtl8127_rx_ring *, napi_budget);
+ static int rtl8127_tx_interrupt(struct rtl8127_tx_ring *ring, int budget);
+ static int rtl8127_tx_interrupt_with_vector(struct rtl8127_private *tp, const int message_id, int budget);
+-static void rtl8127_wait_for_quiescence(struct net_device *dev);
+ static int rtl8127_change_mtu(struct net_device *dev, int new_mtu);
+ static void rtl8127_down(struct net_device *dev);
+ 
+@@ -4822,6 +4821,28 @@
+ #endif // ENABLE_PTP_SUPPORT
+ }
+ 
++/* Holloway, 2026-12-31: a failed refill must never start an empty DMA
++ * ring. All callers hold RTNL with interrupts masked and NAPI disabled.
++ * Keep polling off until every DMA descriptor has been rearmed. */
++static bool rtl8127_restart_ring(struct net_device *dev)
++{
++        struct rtl8127_private *tp = netdev_priv(dev);
++        int err = rtl8127_init_ring(dev);
++
++        if (!err) {
++                clear_bit(R8127_FLAG_RING_RETRY, tp->task_flags);
++#ifdef CONFIG_R8127_NAPI
++                rtl8127_enable_napi(tp);
++#endif
++                return true;
++        }
++        if (!test_and_set_bit(R8127_FLAG_RING_RETRY, tp->task_flags))
++                netdev_warn(dev, "RX refill failed, retrying with carrier down\n");
++        set_bit(R8127_FLAG_TASK_RESET_PENDING, tp->task_flags);
++        mod_delayed_work(system_wq, &tp->reset_task, HZ);
++        return false;
++}
++
+ static void
+ rtl8127_link_down_patch(struct net_device *dev)
+ {
+@@ -4843,13 +4864,11 @@
+ 
+         netif_tx_disable(dev);
+ 
++        _rtl8127_wait_for_quiescence(dev);
+         rtl8127_hw_reset(dev);
+-
+         rtl8127_tx_clear(tp);
+-
+-        rtl8127_rx_clear(tp);
+-
+-        rtl8127_init_ring(dev);
++        if (!rtl8127_restart_ring(dev))
++                return;
+ 
+         rtl8127_enable_hw_linkchg_interrupt(tp);
+ 
+@@ -5850,6 +5869,11 @@
+                         speed = tp->speed;
+                 }
+         }
++
++        if (HW_FIBER_MODE_ENABLED(tp) &&
++            (!rtl8127_is_speed_mode_valid(tp, speed) ||
++             (autoneg == AUTONEG_DISABLE && duplex != DUPLEX_FULL)))
++                goto out;
+ 
+         if (!rtl8127_is_speed_mode_valid(tp, speed)) {
+                 speed = SPEED_10000;
+@@ -6795,6 +6819,8 @@
+ {
+         struct rtl8127_private *tp = netdev_priv(dev);
+         u32 new_rx_count, new_tx_count;
++        u32 old_rx = tp->rx_ring[0].num_rx_desc;
++        u32 old_tx = tp->tx_ring[0].num_tx_desc;
+         int rc = 0;
+ 
+         if ((ring->rx_mini_pending) || (ring->rx_jumbo_pending))
+@@ -6812,15 +6838,21 @@
+                 return 0;
+         }
+ 
++        if (netif_running(dev))
++                rtl8127_close(dev);
++
++        rtl8127_set_ring_size(tp, new_rx_count, new_tx_count);
++
+         if (netif_running(dev)) {
+-                rtl8127_wait_for_quiescence(dev);
+-                rtl8127_close(dev);
+-        }
+-
+-        rtl8127_set_ring_size(tp, new_rx_count, new_tx_count);
+-
+-        if (netif_running(dev))
+                 rc = rtl8127_open(dev);
++                if (rc) {
++                        rtl8127_set_ring_size(tp, old_rx, old_tx);
++                        if (rtl8127_open(dev)) {
++                                netdev_err(dev, "Cannot restore rings, closing interface\n");
++                                dev_close(dev);
++                        }
++                }
++        }
+ 
+         return rc;
+ }
+@@ -13852,7 +13884,9 @@
+         struct rtl8127_private *tp = netdev_priv(dev);
+         void __iomem *ioaddr = tp->mmio_addr;
+ 
+-        rtl8127_rar_set(tp, tp->org_mac_addr);
++        /* An early probe failure can precede the first MAC read. */
++        if (is_valid_ether_addr(tp->org_mac_addr))
++                rtl8127_rar_set(tp, tp->org_mac_addr);
+         tp->wol_enabled = WOL_DISABLED;
+ 
+         if (!tp->DASH)
+@@ -15266,10 +15300,11 @@
+                 printk(KERN_ERR "%s: esd_flag = 0x%04x\n.\n", dev->name, tp->esd_flag);
+                 netif_carrier_off(dev);
+                 netif_tx_disable(dev);
++                _rtl8127_wait_for_quiescence(dev);
+                 rtl8127_hw_reset(dev);
+                 rtl8127_tx_clear(tp);
+-                rtl8127_rx_clear(tp);
+-                rtl8127_init_ring(dev);
++                if (!rtl8127_restart_ring(dev))
++                        goto exit;
+                 rtl8127_up(dev);
+                 rtl8127_enable_hw_linkchg_interrupt(tp);
+                 rtl8127_set_speed(dev, tp->autoneg, tp->speed, tp->duplex, tp->advertising);
+@@ -15284,6 +15319,7 @@
+ {
+         unsigned long flags;
+         u32 currCap;
++        int result;
+ 
+         /* SFP is disconnected */
+         if (!rtl8127_sds_sfp_connected_8127(tp)) {
+@@ -15295,7 +15331,17 @@
+                 return;
+ 
+         r8127_spin_lock(&tp->phy_lock, flags);
+-        currCap = rtl8127_sds_If_i2c_is_10g_sfp_cap(tp) ? SPEED_10000 : SPEED_1000;
++        /* Holloway, 2026-12-31: retry on the next poll after a read timeout. */
++        if (tp->autoneg == AUTONEG_ENABLE) {
++                result = rtl8127_sds_If_i2c_is_10g_sfp_cap(tp);
++                if (result < 0) {
++                        r8127_spin_unlock(&tp->phy_lock, flags);
++                        return;
++                }
++                currCap = result ? SPEED_10000 : SPEED_1000;
++        } else {
++                currCap = tp->speed;
++        }
+         currCap = min(currCap, tp->speed);
+         if (tp->HwSerDesSfpCap != currCap) {
+                 _rtl8127_set_sds_phy_caps_8127(tp, currCap);
+@@ -15439,9 +15485,13 @@
+ #if defined(RTL_USE_NEW_INTR_API)
+         if ((nvecs = pci_alloc_irq_vectors(pdev, tp->min_irq_nvecs, tp->min_irq_nvecs, PCI_IRQ_MSIX)) > 0)
+                 msi |= RTL_FEATURE_MSIX;
+-        else if ((nvecs = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_ALL_TYPES)) > 0 &&
+-                 pci_dev_msi_enabled(pdev))
+-                msi |= RTL_FEATURE_MSI;
++        else {
++                nvecs = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_ALL_TYPES);
++                if (nvecs < 0)
++                        return nvecs;
++                if (pci_dev_msi_enabled(pdev))
++                        msi |= RTL_FEATURE_MSI;
++        }
+ #elif LINUX_VERSION_CODE > KERNEL_VERSION(2,6,13)
+         if ((nvecs = rtl8127_enable_msix(tp)) > 0)
+                 msi |= RTL_FEATURE_MSIX;
+@@ -15608,8 +15658,9 @@
+         for (i = 0; i < tp->num_tx_rings; i++)
+                 rtl8127_tx_interrupt(&tp->tx_ring[i], budget);
+ 
+-        for (i = 0; i < tp->num_rx_rings; i++)
+-                work_done += rtl8127_rx_interrupt(dev, tp, &tp->rx_ring[i], budget);
++        for (i = 0; i < tp->num_rx_rings && work_done < work_to_do; i++)
++                work_done += rtl8127_rx_interrupt(dev, tp, &tp->rx_ring[i],
++                                                  work_to_do - work_done);
+ 
+         work_done = min(work_done, work_to_do);
+ 
+@@ -15686,19 +15737,10 @@
+         unsigned int work_to_do = RTL_NAPI_QUOTA(budget, dev);
+         const int message_id = r8127napi->index;
+ 
+-        //suppress unused variable
+-        (void)(dev);
+-        (void)(work_to_do);
+-
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,10,0)
+-        RTL_NETIF_RX_COMPLETE(dev, napi, work_to_do);
+-#else
+-        RTL_NETIF_RX_COMPLETE(dev, napi, work_to_do);
+-#endif
+-
+-        rtl8127_enable_hw_layered_interrupt(tp, message_id);
+-
+-        return 1;
++        (void)dev;
++        if (work_to_do && RTL_NETIF_RX_COMPLETE(dev, napi, 0))
++                rtl8127_enable_hw_layered_interrupt(tp, message_id);
++        return 0;
+ }
+ 
+ static int rtl8127_poll_msix_rx(napi_ptr napi, napi_budget budget)
+@@ -15710,7 +15752,7 @@
+         unsigned int work_done = 0;
+         const int message_id = r8127napi->index;
+ 
+-        if (message_id < tp->num_rx_rings)
++        if (work_to_do && message_id < tp->num_rx_rings)
+                 work_done += rtl8127_rx_interrupt(dev, tp, &tp->rx_ring[message_id], budget);
+ 
+         RTL_NAPI_QUOTA_UPDATE(dev, work_done, budget);
+@@ -15741,6 +15783,10 @@
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+         int i;
+ 
++        /* Serialized by RTNL. Retries, suspend and close can overlap
++         * in lifetime, but napi_disable must only run once per enable. */
++        if (test_and_set_bit(R8127_FLAG_NAPI_ACTIVE, tp->task_flags))
++                return;
+         for (i = 0; i < tp->irq_nvecs; i++)
+                 RTL_NAPI_ENABLE(tp->dev, &tp->r8127napi[i].napi);
+ #endif
+@@ -15751,6 +15797,10 @@
+ #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
+         int i;
+ 
++        /* Serialized by RTNL. Retries, suspend and close can overlap
++         * in lifetime, but napi_disable must only run once per enable. */
++        if (!test_and_clear_bit(R8127_FLAG_NAPI_ACTIVE, tp->task_flags))
++                return;
+         for (i = 0; i < tp->irq_nvecs; i++)
+                 RTL_NAPI_DISABLE(tp->dev, &tp->r8127napi[i].napi);
+ #endif
+@@ -15860,8 +15910,11 @@
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5,11,0)
+         dev->tstats = devm_netdev_alloc_pcpu_stats(&pdev->dev,
+                         struct pcpu_sw_netstats);
+-        if (!dev->tstats)
++        /* Holloway, 2026-12-31: report failed allocation to the PCI core. */
++        if (!dev->tstats) {
++                rc = -ENOMEM;
+                 goto err_out_1;
++        }
+ #endif //LINUX_VERSION_CODE >= KERNEL_VERSION(5,11,0)
+ 
+         rc = rtl8127_try_msi(tp);
+@@ -16042,6 +16095,7 @@
+         rtl8127_disable_msi(pdev, tp);
+ 
+ err_out_1:
++        pci_set_drvdata(pdev, NULL);
+         rtl8127_release_board(pdev, dev);
+ 
+         goto out;
+@@ -16089,13 +16143,11 @@
+                 tp->tally_vaddr = NULL;
+         }
+ 
+-        rtl8127_release_board(pdev, dev);
+-
+ #ifdef ENABLE_USE_FIRMWARE_FILE
+         rtl8127_release_firmware(tp);
+ #endif
+-
+         pci_set_drvdata(pdev, NULL);
++        rtl8127_release_board(pdev, dev);
+ }
+ 
+ #ifdef ENABLE_PAGE_REUSE
+@@ -16384,9 +16436,13 @@
+                 goto err_free_all_allocated_mem;
+ 
+         retval = rtl8127_alloc_irq(tp);
+-        if (retval < 0)
++        if (retval < 0) {
++                /* Ring setup has already mapped all receive buffers. */
++                rtl8127_rx_clear(tp);
+                 goto err_free_all_allocated_mem;
+-
++        }
++
++        clear_bit(R8127_FLAG_RING_RETRY, tp->task_flags);
+         if (netif_msg_probe(tp)) {
+                 printk(KERN_INFO "%s: 0x%lx, "
+                        "%2.2x:%2.2x:%2.2x:%2.2x:%2.2x:%2.2x, "
+@@ -16937,6 +16993,8 @@
+ {
+         struct rtl8127_private *tp = netdev_priv(dev);
+         int ret = 0;
++        unsigned int old_mtu = dev->mtu;
++        unsigned int old_timer = tp->eee.tx_lpi_timer;
+         unsigned int link_status;
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4,10,0)
+@@ -16958,13 +17016,18 @@
+         rtl8127_set_rxbufsize(tp, dev);
+ 
+         ret = rtl8127_init_ring(dev);
+-
+-        if (ret < 0)
+-                goto err_out;
+-
++        if (ret < 0) {
++                dev->mtu = old_mtu;
++                tp->eee.tx_lpi_timer = old_timer;
++                rtl8127_set_rxbufsize(tp, dev);
++                if (!rtl8127_restart_ring(dev))
++                        goto err_out;
++        } else {
++                clear_bit(R8127_FLAG_RING_RETRY, tp->task_flags);
+ #ifdef CONFIG_R8127_NAPI
+-        rtl8127_enable_napi(tp);
+-#endif//CONFIG_R8127_NAPI
++                rtl8127_enable_napi(tp);
++#endif
++        }
+ 
+         link_status = tp->link_ok(dev);
+ #ifdef ENABLE_MDIO_SUPPORT
+@@ -17148,12 +17211,16 @@
+                 int ret, i = cur % ring->num_rx_desc;
+ 
+                 rxb = &ring->rx_buffer[i];
+-                if (rxb->page)
+-                        continue;
+-
+-                ret = rtl8127_alloc_rx_page(tp, ring, rxb);
+-                if (ret)
+-                        break;
++                /* A restart cleared descriptor memory. Reprogram every DMA
++                 * address, including pages retained across a link flap. */
++                if (rxb->page) {
++                        if (in_intr)
++                                continue;
++                } else {
++                        ret = rtl8127_alloc_rx_page(tp, ring, rxb);
++                        if (ret)
++                                break;
++                }
+ 
+                 dma_sync_single_range_for_device(tp_to_dev(tp),
+                                                  rxb->dma,
+@@ -17717,20 +17784,6 @@
+         rtl8127_wait_for_irq_complete(tp);
+ }
+ 
+-static void
+-rtl8127_wait_for_quiescence(struct net_device *dev)
+-{
+-        struct rtl8127_private *tp = netdev_priv(dev);
+-
+-        //suppress unused variable
+-        (void)(tp);
+-
+-        _rtl8127_wait_for_quiescence(dev);
+-
+-#ifdef CONFIG_R8127_NAPI
+-        rtl8127_enable_napi(tp);
+-#endif//CONFIG_R8127_NAPI
+-}
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,20)
+ static void rtl8127_reset_task(void *_data)
+@@ -17744,7 +17797,7 @@
+                 container_of(work, struct rtl8127_private, reset_task.work);
+         struct net_device *dev = tp->dev;
+ #endif
+-        int i;
++        bool retry;
+ 
+         rtnl_lock();
+ 
+@@ -17753,7 +17806,8 @@
+             !test_and_clear_bit(R8127_FLAG_TASK_RESET_PENDING, tp->task_flags))
+                 goto out_unlock;
+ 
+-        netdev_err(dev, "Device reseting!\n");
++        if (!test_bit(R8127_FLAG_RING_RETRY, tp->task_flags))
++                netdev_err(dev, "Resetting device\n");
+ 
+         netif_carrier_off(dev);
+         netif_tx_disable(dev);
+@@ -17762,32 +17816,18 @@
+ 
+         rtl8127_tx_clear(tp);
+ 
+-        rtl8127_init_ring_indexes(tp);
+-
+-        rtl8127_tx_desc_init(tp);
+-        for (i = 0; i < tp->num_rx_rings; i++) {
+-                struct rtl8127_rx_ring *ring;
+-                u32 entry;
+-
+-                ring = &tp->rx_ring[i];
+-                if (!ring->RxDescArray)
+-                        continue;
+-
+-                for (entry = 0; entry < ring->num_rx_desc; entry++) {
+-                        struct RxDesc *desc;
+-
+-                        desc = rtl8127_get_rxdesc(tp, ring->RxDescArray, entry);
+-                        rtl8127_mark_to_asic(tp, desc, tp->rx_buf_sz);
+-                }
+-        }
+-
++        retry = test_bit(R8127_FLAG_RING_RETRY, tp->task_flags);
++        if (!rtl8127_restart_ring(dev))
++                goto out_unlock;
++        if (retry) {
++                rtl8127_up(dev);
++                tp->esd_flag = 0;
++                tp->resume_not_chg_speed = 0;
++        }
+ #ifdef ENABLE_PTP_SUPPORT
+-        rtl8127_ptp_reset(tp);
+-#endif
+-
+-#ifdef CONFIG_R8127_NAPI
+-        rtl8127_enable_napi(tp);
+-#endif //CONFIG_R8127_NAPI
++        if (tp->EnablePtp)
++                rtl8127_ptp_reset(tp);
++#endif
+ 
+         if (tp->resume_not_chg_speed) {
+                 _rtl8127_check_link_status(dev, R8127_LINK_STATE_UNKNOWN);
+@@ -17797,6 +17837,7 @@
+                 rtl8127_enable_hw_linkchg_interrupt(tp);
+ 
+                 rtl8127_set_speed(dev, tp->autoneg, tp->speed, tp->duplex, tp->advertising);
++                rtl8127_schedule_linkchg_work(tp);
+         }
+ 
+ out_unlock:
+@@ -17822,7 +17863,8 @@
+             !test_and_clear_bit(R8127_FLAG_TASK_ESD_CHECK_PENDING, tp->task_flags))
+                 goto out_unlock;
+ 
+-        rtl8127_esd_checker(tp);
++        if (!test_bit(R8127_FLAG_RING_RETRY, tp->task_flags))
++                rtl8127_esd_checker(tp);
+ 
+         rtl8127_schedule_esd_work(tp);
+ 
+@@ -17849,7 +17891,8 @@
+             !test_and_clear_bit(R8127_FLAG_TASK_LINKCHG_CHECK_PENDING, tp->task_flags))
+                 goto out_unlock;
+ 
+-        rtl8127_check_link_status(dev);
++        if (!test_bit(R8127_FLAG_RING_RETRY, tp->task_flags))
++                rtl8127_check_link_status(dev);
+ 
+ out_unlock:
+         rtnl_unlock();
+@@ -17901,7 +17944,8 @@
+             !test_and_clear_bit(R8127_FLAG_TASK_SDS_SFP_CAP_PENDING, tp->task_flags))
+                 goto out_unlock;
+ 
+-        rtl8127_sds_sfp_cap_checker(tp);
++        if (!test_bit(R8127_FLAG_RING_RETRY, tp->task_flags))
++                rtl8127_sds_sfp_cap_checker(tp);
+ 
+         _rtl8127_schedule_sds_sfp_cap_work(tp);
+ 
+@@ -19145,8 +19189,10 @@
+                                               tp->rx_buf_sz,
+                                               DMA_FROM_DEVICE);
+ 
+-                //recycle desc
+-                rtl8127_put_rx_buffer(tp, ring, cur_rx, rxb);
++#ifdef ENABLE_RX_PACKET_FRAGMENT
++                if (rtl8127_is_non_eop(tp, status))
++                        rtl8127_put_rx_buffer(tp, ring, cur_rx, rxb);
++#endif
+ #else //ENABLE_PAGE_REUSE
+                 skb = RTL_ALLOC_SKB_INTR(&tp->r8127napi[ring->index].napi, pkt_size + R8127_RX_ALIGN);
+                 if (!skb) {
+@@ -19205,8 +19251,14 @@
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,30)
+                 skb_record_rx_queue(skb, ring_index);
+ #endif
+-                if (rtl8127_rx_vlan_skb(tp, desc, skb) < 0)
++                /* Read and clear VLAN metadata before the NIC can reuse
++                 * the descriptor. Finish recycling before handing off skb. */
++                if (rtl8127_rx_vlan_skb(tp, desc, skb) < 0) {
++#ifdef ENABLE_PAGE_REUSE
++                        rtl8127_put_rx_buffer(tp, ring, cur_rx, rxb);
++#endif
+                         rtl8127_rx_skb(tp, skb, ring_index);
++                }
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4,11,0)
+                 dev->last_rx = jiffies;
+@@ -19219,6 +19271,25 @@
+ #endif
+ 
+ release_descriptor:
++#ifdef ENABLE_PAGE_REUSE
++                /* A discarded frame keeps its page. Advance the producer
++                 * now, or the next packet can overwrite that occupied slot.
++                 * Move into the oldest hole when a previous refill lagged. */
++                {
++                        u32 dst = ring->dirty_rx % ring->num_rx_desc;
++                        struct rtl8127_rx_buffer *buf = &ring->rx_buffer[dst];
++
++                        if (dst != entry) {
++                                *buf = ring->rx_buffer[entry];
++                                memset(&ring->rx_buffer[entry], 0, sizeof(*buf));
++                        }
++                        rtl8127_map_to_asic(tp, ring,
++                                            rtl8127_get_rxdesc(tp, ring->RxDescArray, dst),
++                                            buf->dma + buf->page_offset,
++                                            tp->rx_buf_sz, dst);
++                        ring->dirty_rx++;
++                }
++#else
+                 switch (tp->InitRxDescType) {
+                 case RX_DESC_RING_TYPE_3:
+                 case RX_DESC_RING_TYPE_4:
+@@ -19228,6 +19299,7 @@
+                         break;
+                 }
+                 rtl8127_mark_to_asic(tp, desc, tp->rx_buf_sz);
++#endif
+                 continue;
+ drop_packet:
+                 RTLDEV->stats.rx_dropped++;
+@@ -19247,18 +19319,13 @@
+         RTLDEV->stats.rx_packets += total_rx_packets;
+         RTLDEV->stats.multicast += total_rx_multicast_packets;
+ 
+-        /*
+-         * FIXME: until there is periodic timer to try and refill the ring,
+-         * a temporary shortage may definitely kill the Rx process.
+-         * - disable the asic to try and avoid an overflow and kick it again
+-         *   after refill ?
+-         * - how do others driver handle this condition (Uh oh...).
+-         */
+-        if ((ring->dirty_rx + ring->num_rx_desc == ring->cur_rx) && netif_msg_intr(tp))
+-                printk(KERN_EMERG "%s: Rx buffers exhausted\n", dev->name);
++        /* No further RX interrupt is guaranteed once every slot is empty. */
++        if (unlikely(ring->cur_rx - ring->dirty_rx == ring->num_rx_desc))
++                rtl8127_schedule_reset_work(tp);
+ 
+ rx_out:
+-        return total_rx_packets;
++        /* Drops consume the NAPI budget too. */
++        return count;
+ }
+ 
+ static bool
+@@ -19585,6 +19652,7 @@
+         netif_tx_disable(dev);
+ 
+         netif_device_detach(dev);
++        _rtl8127_wait_for_quiescence(dev);
+ 
+ #ifdef ENABLE_PTP_SUPPORT
+         rtl8127_ptp_suspend(tp);
+@@ -19643,19 +19711,18 @@
+         u32 pci_pm_state = PCI_D0;
+ #endif
+         unsigned long flags;
+-        u32 err;
++        int err;
+ 
+         rtnl_lock();
+-
+-        clear_bit(R8127_FLAG_SUSPEND, tp->task_flags);
+-
+-        tp->dash_event_flags = 0;
+ 
+         err = pci_enable_device(pdev);
+         if (err) {
+                 dev_err(&pdev->dev, "Cannot enable PCI device from suspend\n");
+-                goto out_unlock;
+-        }
++                rtnl_unlock();
++                return err;
++        }
++        clear_bit(R8127_FLAG_SUSPEND, tp->task_flags);
++        tp->dash_event_flags = 0;
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,10)
+         pci_restore_state(pdev, &pci_pm_state);
+ #else
+@@ -19684,7 +19751,8 @@
+ 
+         rtl8127_exit_oob(dev);
+ 
+-        rtl8127_up(dev);
++        if (!test_bit(R8127_FLAG_RING_RETRY, tp->task_flags))
++                rtl8127_up(dev);
+ 
+         clear_bit(R8127_FLAG_DOWN, tp->task_flags);
+ 

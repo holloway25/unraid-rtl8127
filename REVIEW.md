@@ -1,4 +1,12 @@
-# Release review for 2027.01.01
+# Release review for 2027.01.01a
+
+Standard retains the same four signed driver records as 2027.01.01. [Experimental](trial/README.md) has a distinct signed record format and never enters the Standard driver catalog. A trial requires a working Standard link and is consumed before binding. Keeping it requires explicit confirmation. Disabling the loader clears the selection.
+
+The loader checks ownership before updating the module index, releases its reservation on a failed insert and rechecks the interface before confirming a working revision. Signed plugin upgrades verify the installed copy. The upstream watcher uses the workflow's read-only GitHub access for the release lookup.
+
+Local testing covered 118 package and simulated boot checks, 12 discovery tests and the patched driver fault tests. The isolated Unraid tests cover native updates, signed updates, driver-only refresh, offline reinstalls, listing links and removal. Driver insertion uses a test substitute. Physical validation, throughput, VLAN reliability and the order of device discovery on real hardware remain open.
+
+## Listing release 2027.01.01
 
 The listing update retains the four signed driver records from 2026.12.31d. The integration test checks the Installed Plugins entry, both settings links and the settings content after an upgrade and offline reinstall. Removal must clear the plugin directory. Physical hardware testing is still pending.
 
@@ -25,7 +33,7 @@ The listing update retains the four signed driver records from 2026.12.31d. The 
 - Check stock driver ownership and device overrides. The loader refuses an occupied device and multiple matching NICs. It never globally blacklists r8169.
 - A signed record with a bad payload or conflicting revision blocks the batch before any writes. A storage failure during a later write can leave a partial set of individually verified additions. Existing valid revisions remain available. Restore free space, refresh and check the exact boot image again.
 
-## Remaining driver risks
+## Remaining Standard driver risks
 
 The reviewed Realtek 11.017.02 source is unchanged. The [SFP EEPROM read](https://github.com/openwrt/rtl8127/blob/7dc1fa8bd105beee812278dfaf96584c584f3f5c/r8127_fiber.c#L176-L218) can return the same byte on timeout as a valid extended-rate marker. The [reconnect check](https://github.com/openwrt/rtl8127/blob/7dc1fa8bd105beee812278dfaf96584c584f3f5c/r8127_n.c#L15283-L15315) can then select an unexpected speed. The status page flags links below 10 Gb/s. It cannot prove the cause or repair transceiver communication.
 

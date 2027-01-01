@@ -95,15 +95,22 @@ if __name__=='__main__':
     parser.add_argument('version')
     parser.add_argument('--cache',type=Path)
     parser.add_argument('--lean',action='store_true',help='Keep only evidence and boot test inputs')
+    parser.add_argument('--with-trials',action='store_true',help='Also reproduce a pinned Experimental build when available')
     args=parser.parse_args()
+    def prepare(dest):
+        main(args.version,args.cache,dest)
+        if args.with_trials and args.version in json.loads((ROOT/'trial/pins.json').read_text()):
+            subprocess.run(['python3',ROOT/'trial/build.py',args.version,dest],check=True)
+            if args.version=='7.4.1':
+                subprocess.run(['python3',ROOT/'trial/faults.py',dest/'r8127-11.017.02.tar.bz2'],check=True)
     out=ROOT/'build'/args.version
     if not args.lean:
-        main(args.version,args.cache,out)
+        prepare(out)
     else:
         with tempfile.TemporaryDirectory() as tmp:
             d=Path(tmp)
             try:
-                main(args.version,args.cache,d)
+                prepare(d)
             finally:
                 if (d/'build.log').exists():
                     out.mkdir(parents=True,exist_ok=True)

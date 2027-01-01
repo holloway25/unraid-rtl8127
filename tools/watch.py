@@ -1,5 +1,7 @@
 """Report new kernel targets independently of the upstream driver review."""
 import argparse
+import json
+import subprocess
 import os
 import re
 from prepare import get
@@ -39,5 +41,9 @@ if __name__=='__main__':
         if os.getenv('GITHUB_OUTPUT'):
             with open(os.environ['GITHUB_OUTPUT'],'a') as f:
                 print('build='+str(build).lower(),file=f)
-    if args.component!='kernel' and not driver_report(get(UPSTREAM),known):
-        raise SystemExit(1)
+    if args.component!='kernel':
+        # Hosted runners share unauthenticated API quotas. Keep the read-only
+        # workflow token scoped to the fixed GitHub endpoint via gh.
+        upstream=(json.loads(subprocess.check_output(['gh','api','repos/openwrt/rtl8127/releases/latest'],timeout=60))
+                  if os.getenv('GITHUB_ACTIONS') and os.getenv('GH_TOKEN') else get(UPSTREAM))
+        if not driver_report(upstream,known): raise SystemExit(1)

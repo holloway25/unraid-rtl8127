@@ -10,6 +10,7 @@ const PLUGIN_URL = 'https://raw.githubusercontent.com/holloway25/unraid-rtl8127/
 const VERSION = '@@VERSION@@';
 const RULE = 'ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x10ec", ATTR{device}=="0x8127", PROGRAM=="/usr/bin/php /boot/config/plugins/unraid-rtl8127/driver.php early %k", ENV{RTL8127_SELECTED}="1"';
 const APP = '/usr/local/emhttp/plugins/unraid-rtl8127';
+const OS_VERSION = '/^version="7\.4\.\d{1,4}(?:-(?:beta|rc)\.?\d{1,4})?"\s*$/m';
 function check($ok,string $msg): void {
     if (!$ok) throw new \RuntimeException($msg);
 }
@@ -79,9 +80,9 @@ class Driver {
         check($body && $sig && openssl_verify($body,$sig,$this->key,OPENSSL_ALGO_SHA256)===1,'Invalid package signature');
         return obj($body);
     }
-    function decode(array $entry): array {
+    function decode(array $entry,int $format=1): array {
         $r=$this->verified($entry);
-        check($r['format']===1 && $r['arch']==='x86_64' && is_int($r['revision']) && $r['revision']>0 && $r['revision']<=999999999,'Unsupported package');
+        check($r['format']===$format && $r['arch']==='x86_64' && is_int($r['revision']) && $r['revision']>0 && $r['revision']<=999999999,'Unsupported package');
         foreach (['image','sha256','xz_sha256','source_sha256'] as $k) check(preg_match('/\A[a-f0-9]{64}\z/',$r[$k]),'Invalid checksum');
         check(preg_match('/\A[a-f0-9]{40}\z/',$r['build_id']) && preg_match('/\A6\.18\.\d{1,4}-Unraid\z/',$r['kernel']),'Invalid kernel');
         check(str_starts_with($r['vermagic'],$r['kernel'].' ') && preg_match('/\A[0-9.]+(?:-[a-zA-Z0-9-]+)?\z/',$r['driver']),'Invalid module metadata');
@@ -141,15 +142,34 @@ class Driver {
     function fetch(): string {
         return run(['/usr/bin/curl','-q','-fsS','--proto','=https','--connect-timeout','5','--max-time','40','--max-filesize','16777216',URL],16777216);
     }
+    function active(): array {
+        $a=obj(read($this->run.'/active'));
+        check(array_is_list($a) && (count($a)===5 || (count($a)===6 && $a[5]==='experimental')),'Invalid boot record');
+        [$slot,$image,$rev,$kernel,$hash]=$a;
+        check($slot===$this->slot() && $kernel===$this->kernel() && is_int($rev) && $rev>0 &&
+              $rev<=999999999 && preg_match('/\A[a-f0-9]{64}\z/',$image) &&
+              preg_match('/\A[a-f0-9]{64}\z/',$hash),'Boot record does not match selection');
+        $dev=$this->target($slot);
+        check(basename((string)@readlink("$dev/driver"))==='r8127' &&
+              count(glob("$dev/net/*")?:[])===1,'RTL8127 binding or interface changed since boot');
+        check(sha($this->root."/lib/modules/$kernel/extra/unraid-rtl8127/r8127.ko")===$hash,'Driver file changed since boot');
+        return $a;
+    }
+    function loaderReady(): void {
+        check(is_file($this->root.'/boot/config/plugins/unraid-rtl8127.plg'),'Plugin missing');
+        check(is_file($this->rule) && trim(read($this->rule))===RULE,'Boot rule missing or changed');
+        check(is_file($this->base.'/driver.php') && sha($this->base.'/driver.php')===sha(__FILE__),'Boot loader missing or outdated');
+        check(!file_exists($this->root.'/boot/unraidsafemode'),'Safe mode flag set');
+    }
     function pendingRestart(): ?array {
         $slot=$this->slot();
         if (!$slot || !is_file($this->run.'/active') || !is_file($this->rule) ||
             !is_file($this->root.'/boot/config/plugins/unraid-rtl8127.plg')) return null;
         try {
-            [$activeSlot,$image,$rev,$kernel,$hash]=obj(read($this->run.'/active'));
-            if ($activeSlot!==$slot || $kernel!==$this->kernel() || !is_int($rev) || $rev<1 ||
-                !is_string($hash) || !preg_match('/\A[a-f0-9]{64}\z/',$hash) || trim(read($this->rule))!==RULE) return null;
-            if (basename((string)@readlink($this->target($slot).'/driver'))!=='r8127') return null;
+            $this->loaderReady();
+            $active=$this->active();
+            [,$image,$rev,,$hash]=$active;
+            if (isset($active[5])) $rev=$this->state($image)['good']??0;
             // Use the same signed, fallback-aware selection as the early loader.
             // A staged OS image with a different kernel must not prompt a reboot.
             [$next]=$this->current();
@@ -224,11 +244,12 @@ class Driver {
             foreach ($s as $key=>$value)
                 check(in_array($key,['good','previous','trial'],true) && is_int($value) &&
                       $value>=($key==='previous'?0:1) && $value<=999999999,'Invalid revision');
-            check(!isset($s['trial']) || isset($s['good']),'Missing fallback');
+            check(isset($s['good']) && ($s['previous']??0)<$s['good'] &&
+                  (!isset($s['trial']) || $s['trial']>$s['good']),'Invalid fallback history');
             return $s;
         } catch (\Throwable $e) { throw new \RuntimeException('Invalid recovery state. Inspect the cache before retrying'); }
     }
-    function choose(string $id,?string $kernel=null,?string $build=null): array {
+    function choose(string $id,?string $kernel=null,?string $build=null,bool $fallbackOnly=false): array {
         check(preg_match('/\A[a-f0-9]{64}\z/',$id),'Invalid image');
         $files=glob($this->base.'/cache/'.$id.'/?????????.json')?:[];
         rsort($files,SORT_STRING);
@@ -238,12 +259,25 @@ class Driver {
         $reason='Waiting for driver';
         foreach ($files as $path) {
             try {
+                if ($fallbackOnly && !in_array((int)basename($path),[$good,$state['previous']??0],true)) continue;
                 $r=$this->decode(obj(read($path)));
                 check($r['image']===$id && basename($path)===sprintf('%09d.json',$r['revision']),'Wrong boot image or revision');
                 if ($kernel!==null) check($r['kernel']===$kernel && $r['build_id']===$build,'Running kernel mismatch');
-                if ($bad && $r['revision']<=$bad && $r['revision']!==$good) {
+                // Never silently promote a skipped or failed older revision if the
+                // confirmed file is missing. Only the recorded predecessor is safe.
+                if ($r['revision']<$good && $r['revision']!==($state['previous']??0)) {
+                    $reason='Confirmed package unavailable. Refresh the driver cache';
+                    continue;
+                }
+                if ($bad && $r['revision']<=$bad && $r['revision']>$good) {
                     $reason='Previous trial unconfirmed. Check recovery access before retrying';
                     continue;
+                }
+                if (!$fallbackOnly && $good && $r['revision']>$good) {
+                    // A replacement is only a recoverable trial while there is
+                    // still a verified copy of at least one working revision.
+                    try { $this->choose($id,$r['kernel'],$r['build_id'],true); }
+                    catch (\Throwable) { throw new \RuntimeException('Repair the confirmed fallback before trying a replacement'); }
                 }
                 return [$r,$this->unpack($r)];
             } catch (\Throwable $e) { $reason=$e->getMessage(); }
@@ -276,19 +310,80 @@ class Driver {
     function kernel(): string { return php_uname('r'); }
     function current(): array {
         check(php_uname('m')==='x86_64','Unsupported architecture');
-        check(preg_match('/^version="7\.4\.\d{1,4}(?:-(?:beta|rc)\.?\d{1,4})?"\s*$/m',read($this->root.'/etc/unraid-version')),'Requires Unraid 7.4');
+        check(preg_match(OS_VERSION,read($this->root.'/etc/unraid-version')),'Requires Unraid 7.4');
         return $this->choose(sha($this->bootImage()),$this->kernel(),buildId(read($this->root.'/sys/kernel/notes')));
+    }
+    // Standard is always verified first. Experimental is tied to one known-good
+    // Standard build, boot image, selected PCI function and exact trial hash.
+    function experimental(array $standard): array {
+        $id=$standard['image'];
+        $state=$this->state($id);
+        check(($state['good']??0)===$standard['revision'] && !isset($state['trial']),
+              'Confirm a working Standard driver on this image first');
+        $entry=obj(read($this->base.'/experimental.json'))[$id]??null;
+        check(is_array($entry),'No Experimental build for this image');
+        $r=$this->decode($entry,2);
+        foreach (['image','kernel','build_id','source_sha256','driver','vermagic'] as $field)
+            check($r[$field]===$standard[$field],'Experimental package does not match Standard');
+        check($r['standard_sha256']===$standard['sha256'] && $r['standard_revision']===$standard['revision']
+              && $r['sha256']!==$standard['sha256'] && preg_match('/\A[a-f0-9]{64}\z/',$r['patch_sha256']),
+              'Experimental unavailable for this Standard revision');
+        return [$r,$this->unpack($r)];
+    }
+    function standard(): void {
+        $path=$this->base.'/selection';
+        if (file_exists($path) || is_link($path)) check(unlink($path),'Cannot clear Experimental selection');
+    }
+    function selectExperimental(bool $keep): void {
+        $this->loaderReady();
+        $active=$this->active();
+        [$slot,$id,$rev,,$hash]=$active;
+        $net=glob($this->target($slot).'/net/*/carrier')?:[];
+        check(count($net)===1 && trim(read($net[0]))==='1','Check the active link first');
+        [$standard]=$this->current();
+        [$trial]=$this->experimental($standard);
+        $expected=$keep ? $trial : $standard;
+        check($id===$expected['image'] && $rev===$expected['revision'] && $hash===$expected['sha256']
+              && isset($active[5])===$keep,'Running driver does not match the requested action');
+        save($this->base.'/selection',json_encode([$slot,$id,$trial['sha256'],$keep?'keep':'once']));
+    }
+    function selectedTrial(array $standard): array {
+        $selection=obj(read($this->base.'/selection'));
+        [$trial,$ko]=$this->experimental($standard);
+        $mode=$selection[3]??'';
+        check(in_array($mode,['once','keep'],true) &&
+              $selection===[$this->slot(),$standard['image'],$trial['sha256'],$mode],
+              'Experimental selection no longer matches this adapter or package');
+        return [$trial,$ko,$mode];
+    }
+    function bootDriver(array $standard,string $ko): array {
+        if (!is_file($this->base.'/selection')) return [$standard,$ko];
+        try {
+            $this->loaderReady();
+            [$trial,$candidate,$mode]=$this->selectedTrial($standard);
+            // Consume the one-shot choice before any hardware operation.
+            if ($mode==='once') $this->standard();
+            return [$trial,$candidate];
+        } catch (\Throwable $e) {
+            try { $this->standard(); } catch (\Throwable) {}
+            try { save($this->run.'/fallback','Using Standard. '.$e->getMessage()); } catch (\Throwable) {}
+            return [$standard,$ko];
+        }
     }
     function configure(string $slot): void {
         if ($slot==='off') {
+            $this->standard();
             @unlink($this->base.'/slot');
             if (is_file($this->rule) && trim(read($this->rule))===RULE) check(unlink($this->rule),'Cannot disable rule');
             check(!file_exists($this->base.'/slot'),'Cannot disable slot');
             return;
         }
-        $this->target($slot);
+        $dev=$this->target($slot);
+        check(in_array(basename((string)@readlink("$dev/driver")),['','r8169','r8127'],true) &&
+              in_array(trim(read("$dev/driver_override")),['','(null)','r8127'],true),'Device reserved for another driver');
         $this->current();
         check(!file_exists($this->rule)||trim(read($this->rule))===RULE,'Conflicting udev rule');
+        if ($slot!==$this->slot()) $this->standard();
         save($this->rule,RULE."\n");
         save($this->base.'/slot',$slot);
     }
@@ -296,23 +391,45 @@ class Driver {
         check($this->root==='' && !file_exists('/sys/module/r8127'),'Module already present or simulated environment');
         $path='/lib/modules/'.$r['kernel'].'/extra/unraid-rtl8127/r8127.ko';
         check(!file_exists($path),'Module path already occupied');
+        check(!preg_grep('~(?:^|/)r8127\.ko(?:\.[a-z0-9]+)?:~',
+              explode("\n",read('/lib/modules/'.$r['kernel'].'/modules.dep'))),'Another r8127 driver is installed');
         $override="$dev/driver_override";
         $owned=false;
+        $installed=false;
         try {
-            save($path,$ko);
-            run(['/sbin/depmod','-a',$r['kernel']]);
-            check(trim(run(['/sbin/modinfo','-n','r8127']))===$path,'Conflicting module installed');
             clearstatcache();
             check(!is_link("$dev/driver") && in_array(trim(read($override)),['','(null)'],true),'Device in use');
+            // Reserve this PCI function before rebuilding the module index.
+            // Another udev worker may be loading r8169 for an unrelated NIC.
             check(file_put_contents($override,"r8127\n")===6,'Override rejected');
             $owned=true;
+            save($path,$ko);
+            $installed=true;
+            run(['/sbin/depmod','-a',$r['kernel']]);
+            check(trim(run(['/sbin/modinfo','-k',$r['kernel'],'-n','r8127']))===$path,'Conflicting module installed');
+            clearstatcache();
+            check(!is_link("$dev/driver") && trim(read($override))==='r8127','Device ownership changed');
             run(['/sbin/insmod',$path]);
             clearstatcache();
             check(basename((string)@readlink("$dev/driver"))==='r8127','Probe did not bind');
         } catch (\Throwable $e) {
-            if ($owned && trim(read($override))==='r8127') @file_put_contents($override,"\n");
-            @unlink($path);
-            try { run(['/sbin/depmod','-a',$r['kernel']]); } catch (\Throwable) {}
+            if ($owned && trim((string)@file_get_contents($override))==='r8127') @file_put_contents($override,"\n");
+            if ($installed && @unlink($path)) {
+                try { run(['/sbin/depmod','-a',$r['kernel']]); } catch (\Throwable) {}
+            }
+            throw $e;
+        }
+    }
+    function onAdd(string $slot): void {
+        // Unraid can replay add events when it regenerates network rules.
+        // Disabled, unrelated and already handled events are normal.
+        if ($slot==='' || $slot!==$this->slot() || is_file($this->run.'/active') ||
+            is_link($this->root.'/var/log/plugins/unraid-rtl8127.plg')) return;
+        try {
+            $this->early($slot);
+            @unlink($this->run.'/error');
+        } catch (\Throwable $e) {
+            save($this->run.'/error',$e->getMessage());
             throw $e;
         }
     }
@@ -322,10 +439,10 @@ class Driver {
         check($this->slot()===$slot && !file_exists($this->run.'/active'),'Unselected or already handled');
         $dev=$this->target($slot);
         check(!is_link("$dev/driver") && in_array(trim(read("$dev/driver_override")),['','(null)'],true),'Device reserved or bound');
-        [$r,$ko]=$this->current();
+        [$r,$ko]=$this->bootDriver(...$this->current());
         $id=$r['image'];
         $s=$this->state($id);
-        if (isset($s['good']) && $s['good']!==$r['revision']) {
+        if ($r['format']===1 && isset($s['good']) && $r['revision']>$s['good']) {
             $s['trial']=$r['revision'];
             save($this->base."/cache/$id/state",json_encode($s));
         }
@@ -333,31 +450,44 @@ class Driver {
         // A PCI driver symlink alone does not prove the probe registered a NIC.
         // Leave any live binding alone and withhold the active marker on failure.
         check(count(glob("$dev/net/*")?:[])===1,'Driver bound without exactly one network interface');
-        save($this->run.'/active',json_encode([$slot,$id,$r['revision'],$r['kernel'],$r['sha256']]));
+        $active=[$slot,$id,$r['revision'],$r['kernel'],$r['sha256']];
+        if ($r['format']===2) $active[]='experimental';
+        save($this->run.'/active',json_encode($active));
     }
     function confirm(): void {
-        [$slot,$id,$rev,$kernel,$hash]=obj(read($this->run.'/active'));
+        $active=$this->active();
+        check(!isset($active[5]),'Use Keep Experimental to confirm a patched driver');
+        [$slot,$id,$rev,$kernel,$hash]=$active;
         $dev=$this->target($slot);
-        check($slot===$this->slot() && $kernel===$this->kernel() && basename((string)@readlink("$dev/driver"))==='r8127','Binding changed');
         $net=glob("$dev/net/*/carrier")?:[];
         check(count($net)===1 && trim(read($net[0]))==='1','No link');
-        check(sha($this->root."/lib/modules/$kernel/extra/unraid-rtl8127/r8127.ko")===$hash,'Driver changed');
         $cached=$this->decode(obj(read($this->base."/cache/$id/".sprintf('%09d.json',$rev))));
         check($cached['image']===$id && $cached['revision']===$rev && $cached['sha256']===$hash &&
               $cached['kernel']===$kernel && $cached['build_id']===buildId(read($this->root.'/sys/kernel/notes')),
               'Active driver no longer matches the cached package');
         $state=$this->state($id);
-        if (($state['good']??0)===$rev) return;
-        save($this->base."/cache/$id/state",json_encode(['good'=>$rev,'previous'=>$state['good']??0]));
+        if (($state['good']??0)>=$rev) return;
+        $previous=isset($state['good']) ? $this->choose($id,$kernel,$cached['build_id'],true)[0]['revision'] : 0;
+        save($this->base."/cache/$id/state",json_encode(['good'=>$rev,'previous'=>$previous]));
     }
-    function retry(): void {
+    function retryTarget(): array {
+        $this->loaderReady();
         $id=sha($this->bootImage());
         $state=$this->state($id);
         check(isset($state['trial']),'No failed trial for this image');
+        $active=$this->active();
+        check(!isset($active[5]) && !is_file($this->base.'/selection'),'Select Standard before retrying');
+        [,$activeImage,$rev]=$active;
+        check($activeImage===$id && $rev===$state['good'] && $this->current()[0]['revision']===$rev,
+              'Retry requires the confirmed fallback running on this image and no newer pending revision');
         $r=$this->decode(obj(read($this->base."/cache/$id/".sprintf('%09d.json',$state['trial']))));
         check($r['image']===$id && $r['revision']===$state['trial'] && $r['kernel']===$this->kernel()
               && $r['build_id']===buildId(read($this->root.'/sys/kernel/notes')),'Retry requires the matching running image');
         $this->unpack($r);
+        return [$id,$state];
+    }
+    function retry(): void {
+        [$id,$state]=$this->retryTarget();
         unset($state['trial']);
         save($this->base."/cache/$id/state",json_encode($state));
     }
@@ -400,10 +530,12 @@ class Driver {
         }
         return $lines;
     }
-    function status(): string {
+    function status(?bool &$canRetry=null): string {
+        $canRetry=false;
         $devices=$this->devices();
         $lines=['Running kernel  '.$this->kernel(),'Selected PCI device  '.($this->slot()?:'disabled'),
                 'Detected candidates  '.(implode(', ',array_keys($devices))?:'none')];
+        if (!is_file($this->base.'/selection')) $lines[]='Driver choice  Standard';
         foreach ($devices as $addr=>$device) {
             if ($device==='0x8127') array_push($lines,...$this->adapterStatus($addr));
         }
@@ -422,27 +554,44 @@ class Driver {
             try {
                 $id=sha($p);
                 [$r]=$this->choose($id);
+                if ($p===($branch??null) && is_file($this->base.'/selection')) {
+                    try {
+                        [$r,,$mode]=$this->selectedTrial($r);
+                        $lines[]='Driver choice  Experimental '.($mode==='once'?'for one boot':'confirmed');
+                    } catch (\Throwable $e) { $lines[]='Using Standard. '.$e->getMessage(); }
+                }
                 $lines[]="$label  ".$r['kernel'].' / '.$r['driver'].' / rev '.$r['revision'].' verified locally';
                 $state=$this->state($id);
-                if (isset($state['trial'])) $lines[]='Revision '.$state['trial'].' unconfirmed. Fallback revision '.$state['good'];
+                if (isset($state['trial'])) $lines[]='Revision '.$state['trial'].' unconfirmed. Last confirmed revision '.$state['good'];
+                if (isset($state['good']) && $r['revision']<$state['good'])
+                    $lines[]='Confirmed package unavailable. Using the previously confirmed revision. Refresh the driver cache.';
             } catch (\Throwable $e) { $lines[]="$label  ".$e->getMessage(); }
         }
         if ($this->slot()) {
-            try { $this->target($this->slot()); }
-            catch (\Throwable $e) { $lines[]=$e->getMessage(); }
+            try { $this->target($this->slot()); $this->loaderReady(); }
+            catch (\Throwable $e) { $lines[]='Loader not ready. '.$e->getMessage(); }
         }
-        if (is_file($this->run.'/active')) {
+        if (is_file($this->run.'/active') && $this->slot()) {
             try {
-                [$slot,$image,$rev,$kernel]=obj(read($this->run.'/active'));
-                $confirmed=($this->state($image)['good']??0)===$rev;
-                $lines[]="Loaded at boot  $slot / $kernel / rev $rev / ".($confirmed?'confirmed':'awaiting confirmation');
-            } catch (\Throwable $e) { $lines[]='Cannot read active driver state'; }
+                $active=$this->active();
+                [$slot,$image,$rev,$kernel]=$active;
+                $state=$this->state($image);
+                $confirmed=in_array($rev,[$state['good']??0,$state['previous']??0],true);
+                if (isset($active[5])) {
+                    $lines[]="Loaded at boot  $slot / $kernel / Experimental rev $rev";
+                    if (!is_file($this->base.'/selection')) $lines[]='Standard will resume at the next boot unless you keep Experimental.';
+                } else $lines[]="Loaded at boot  $slot / $kernel / rev $rev / ".($confirmed?'confirmed':'awaiting confirmation');
+                if (isset($state['trial']) && $rev===$state['good']) {
+                    try { $this->retryTarget(); $canRetry=true; }
+                    catch (\Throwable $e) { $lines[]='Retry unavailable. '.$e->getMessage(); }
+                }
+            } catch (\Throwable $e) { $lines[]='Cannot verify active driver. '.$e->getMessage(); }
         }
         if ($pending=$this->pendingRestart()) {
             $lines[]='Restart required to activate Realtek RTL8127 '.$pending['driver'].' (revision '.$pending['revision'].').';
             if (is_file($this->run.'/notification-error')) $lines[]=read($this->run.'/notification-error');
         }
-        foreach (['error','refresh'] as $f) if (is_file($this->run.'/'.$f)) $lines[]=ucfirst($f).'  '.read($this->run.'/'.$f);
+        foreach (['error','refresh','plugin-update','fallback'] as $f) if (is_file($this->run.'/'.$f)) $lines[]=ucfirst($f).'  '.read($this->run.'/'.$f);
         $lines[]='Cached kernel images  '.count(glob($this->base.'/cache/*',GLOB_ONLYDIR)?:[]);
         return implode("\n",$lines)."\n";
     }
@@ -453,8 +602,11 @@ function main(array $argv): void {
     $lock=$d->lock();
     switch ($action) {
         case 'install':
-            check(preg_match('/^version="7\.4\./m',read('/etc/unraid-version')),'Requires Unraid 7.4');
-            $d->stage(read(APP.'/seed.json'));
+            check(preg_match(OS_VERSION,read('/etc/unraid-version')),'Requires Unraid 7.4');
+            $seed=read(APP.'/seed.json');
+            $d->stage($seed);
+            $trials=obj($seed)['experimental']??[];
+            save($d->base.'/experimental.json',json_encode($trials,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES));
             save($d->base.'/driver.php',read(__FILE__));
             save($d->base.'/rtl8127.cron',"17 */6 * * * /usr/bin/php ".APP."/driver.php scheduled 2>&1 | /usr/bin/logger -t unraid-rtl8127\n");
             $d->notifyRestart();
@@ -465,14 +617,22 @@ function main(array $argv): void {
             $json=$d->refresh();
             // A successful download can use a different NIC. Only explicit confirmation
             // may replace a known working revision.
-            if ($action==='scheduled' && ($update=$d->pluginUpdate($json))) {
-                fclose($lock);
-                echo run(['/usr/local/sbin/plugin','install',$update]);
+            if ($action==='scheduled') {
+                try {
+                    if ($update=$d->pluginUpdate($json)) {
+                        fclose($lock);
+                        echo run(['/usr/local/sbin/plugin','install',$update]);
+                        check(sha('/boot/config/plugins/unraid-rtl8127.plg')===sha($update),'Installed plugin file does not match download');
+                    }
+                    @unlink($d->run.'/plugin-update');
+                } catch (\Throwable $e) {
+                    save($d->run.'/plugin-update','Signed plugin update failed. '.$e->getMessage());
+                    throw $e;
+                }
             }
             break;
         case 'early':
-            try { $d->early($argv[2]??''); }
-            catch (\Throwable $e) { save($d->run.'/error',$e->getMessage()); throw $e; }
+            $d->onAdd($argv[2]??'');
             break;
         case 'enable': $d->configure($argv[2]??''); break;
         case 'disable': $d->configure('off'); break;
@@ -481,7 +641,7 @@ function main(array $argv): void {
         case 'remove':
             $d->configure('off');
             $d->autoPlugin(false);
-            foreach (['rtl8127.cron','driver.php'] as $f) if (is_file($d->base.'/'.$f)) check(unlink($d->base.'/'.$f),'Removal failed');
+            foreach (['rtl8127.cron','driver.php','experimental.json'] as $f) if (is_file($d->base.'/'.$f)) check(unlink($d->base.'/'.$f),'Removal failed');
             foreach (['RTL8127.page','README.md','seed.json','driver.php'] as $f) @unlink(APP.'/'.$f);
             @rmdir(APP);
             echo "Loader and schedule removed. Inactive driver cache retained for recovery.\n";

@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.01** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.01a** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -18,6 +18,17 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 | 7.4.1 | 6.18.64-Unraid | 11.017.02-NAPI-DASH | 70,860 bytes |
 | 7.4.2-rc.1 | 6.18.68-Unraid | 11.017.02-NAPI-DASH | 70,920 bytes |
 | 7.4.2-rc.2 | 6.18.71-Unraid | 11.017.02-NAPI-DASH | 70,828 bytes |
+
+## Switching between Standard and Experimental
+
+**Standard** is the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
+
+1. In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapter. Restart manually, test the Standard link and VLANs, then select **Confirm working link**. Without a confirmed fallback the trial button stays disabled.
+2. Under **Driver selection**, confirm console access and select **Try Experimental for one boot**. The working connection stays in place. Restart manually to try the patch.
+3. Check the displayed driver, link, VLAN traffic and management access. Choose **Keep Experimental** to keep this exact build for this image and PCI slot. Otherwise the next restart returns to Standard. If the trial loses connectivity, use the independent console to restart.
+4. **Use Standard on next boot** cancels a pending trial or ends a kept selection. **Disable for next boot** restores Unraid's normal driver choice. No button restarts the server or swaps a running driver.
+
+A different boot image, a changed Standard revision or a mismatched trial package invalidates the choice when evaluated. The normal update catalog contains only Standard records. Experimental packages ship in the plugin itself. A new kernel can receive Standard support before a matching Experimental build is reviewed.
 
 ## RTL8127ATF SFP+ focus
 
@@ -76,13 +87,13 @@ trap 'rm -f "$BENCH_KEY"' EXIT
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$BENCH_KEY"
 python3 tests/discovery.py
 python3 tools/watch.py
-for target in targets/*; do python3 tools/prepare.py "$(basename "$target")"; done
+for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2026.12.31d
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01a --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 
-Use an RSA test key outside the checkout. The workflow generates a disposable one. The kernel overlay has audited context adjustments for the pinned releases. The build derives a built-in-only export table from each shipped kernel, verifies it against System.map, runs standard modpost and checks both module builds. This method requires module versioning to be disabled and every imported symbol to be built in. Changes to those conditions require a new build review.
+Omit both `--with-trials` and `--experimental` for a Standard-only build. Use an RSA test key outside the checkout. The workflow generates a disposable one. The kernel overlay has audited context adjustments for the pinned releases. The build derives a built-in-only export table from each shipped kernel, verifies it against System.map, runs standard modpost and checks both module builds. This method requires module versioning to be disabled and every imported symbol to be built in. Changes to those conditions require a new build review.
 
 The optional `--lean` flag on `prepare.py` discards bulky build inputs after each build. Omit it for plugin manager integration tests. Running `discover.py` alone writes an unsigned local proposal. Adding `--stage` also writes new target pins and module files in the working copy. It leaves existing modules in place. If a new release uses a known image, its additional version is stored separately in `aliases.json` so the signed package stays identical.
 

@@ -7,11 +7,12 @@ sys.path.insert(0,str(ROOT/'tools'))
 import package
 parser=argparse.ArgumentParser()
 parser.add_argument('--key',type=Path,required=True)
+parser.add_argument('--dist',type=Path,default=ROOT/'dist')
 parser.add_argument('--images',type=Path,required=True,help='folder with <version>/bzimage and <version>/kernel.notes')
 a=parser.parse_args()
 with tempfile.TemporaryDirectory() as td:
     d=Path(td)
-    xml=ET.parse(ROOT/'dist/unraid-rtl8127.plg').getroot()
+    xml=ET.parse(a.dist/'unraid-rtl8127.plg').getroot()
     assert xml.attrib['pluginURL']==package.URL and xml.attrib['name']=='unraid-rtl8127'
     for f in xml.findall('FILE'):
         if f.get('Name'):
@@ -23,11 +24,11 @@ with tempfile.TemporaryDirectory() as td:
             else:
                 if path.name=='unraid-rtl8127': subprocess.run(['bash','-n',path],check=True)
         else: subprocess.run(['bash','-n'],input=f.findtext('INLINE').encode(),check=True)
-    remote=json.loads((ROOT/'dist/catalog.json').read_bytes())
+    remote=json.loads((a.dist/'catalog.json').read_bytes())
     assert json.loads((d/'seed.json').read_bytes())['records']==remote['records']
     signed=json.loads(base64.b64decode(remote['plugin']['body'],validate=True))
     assert signed['version']==xml.attrib['version']
-    assert signed['sha256']==package.sha((ROOT/'dist/unraid-rtl8127.plg').read_bytes())
+    assert signed['sha256']==package.sha((a.dist/'unraid-rtl8127.plg').read_bytes())
     # The shared driver must retain the ATF fibre and SFP+ code in every shipped module.
     required={'rtl8127_check_fiber_mode_support','rtl8127_sds_sfp_connected_8127',
               'rtl8127_sds_If_i2c_is_10g_sfp_cap','rtl8127_read_sfp_module_eeprom'}
@@ -53,7 +54,7 @@ with tempfile.TemporaryDirectory() as td:
         shutil.copyfile(a.images/os/'kernel.notes',d/(os+'.notes'))
     (d/'images.json').write_bytes(package.compact(kernels))
     orig=next(m for m in (json.loads(base64.b64decode(r['body'])) for r in remote['records']) if '7.4.1' in m['releases'])
-    for file,meta in [('new',dict(orig,revision=orig['revision']+1)),('wrong',dict(orig,revision=orig['revision']+1,vermagic=orig['vermagic']+' wrong'))]:
+    for file,meta in [('new',dict(orig,revision=orig['revision']+1)),('later',dict(orig,revision=orig['revision']+2)),('wrong',dict(orig,revision=orig['revision']+1,vermagic=orig['vermagic']+' wrong'))]:
         (d/(file+'.json')).write_bytes(package.compact({'records':[package.signed(meta,a.key)]}))
     subprocess.run(['php',ROOT/'tests/boot.php',d],check=True)
     if shutil.which('udevadm') and 'verify' in subprocess.check_output(['udevadm','--help'],text=True):

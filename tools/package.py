@@ -15,7 +15,26 @@ def signed(meta,key):
     sig=subprocess.check_output(['openssl','dgst','-sha256','-sign',str(key)],input=body)
     return dict(body=b64(body),sig=b64(sig))
 
-def package(key,version,dest):
+def module(pin,path,fmt):
+    m=pin.copy()
+    xz=path.read_bytes()
+    decoder=lzma.LZMADecompressor(format=lzma.FORMAT_XZ,memlimit=64<<20)
+    ko=decoder.decompress(xz,max_length=(2<<20)+1)
+    if not decoder.eof or decoder.unused_data or len(ko)>2<<20 or sha(ko)!=m['sha256']:
+        raise ValueError('Unapproved build for '+m['kernel'])
+    def field(name):
+        return subprocess.check_output(['modinfo','-F',name,str(path)],text=True).strip()
+    full_version=field('version')
+    if (full_version!=m['driver']+'-NAPI-DASH' or field('name')!='r8127' or field('depends')
+        or field('vermagic')!=m['vermagic'] or not m['vermagic'].startswith(m['kernel']+' ')):
+        raise ValueError('Unexpected module identity')
+    m.update(format=fmt,driver=full_version,xz=b64(xz),xz_sha256=sha(xz))
+    return m
+
+def package(key,version,dest,experimental=False):
+    pins=json.loads((ROOT/'trial/pins.json').read_text()) if experimental else {}
+    trials={}
+
     if not re.fullmatch(r'\d{4}\.\d{2}\.\d{2}[a-z]?',version): raise ValueError('Bad version')
     pub=subprocess.check_output(['openssl','pkey','-in',str(key),'-pubout']).decode().strip()
     records=[]
@@ -27,27 +46,29 @@ def package(key,version,dest):
             raise ValueError('Overlapping or mislabelled target '+target.parent.name)
         images.add(m['image'])
         releases.update(m['releases'])
-        xz=(dest/(target.parent.name+'.ko.xz')).read_bytes()
-        decoder=lzma.LZMADecompressor(format=lzma.FORMAT_XZ,memlimit=64<<20)
-        ko=decoder.decompress(xz,max_length=(2<<20)+1)
-        if not decoder.eof or decoder.unused_data or len(ko)>2<<20 or sha(ko)!=m['sha256']:
-            raise ValueError('Unapproved build for '+m['kernel'])
-        def field(name):
-            return subprocess.check_output(['modinfo','-F',name,str(dest/(target.parent.name+'.ko.xz'))],text=True).strip()
-        full_version=field('version')
-        if (full_version!=m['driver']+'-NAPI-DASH' or field('name')!='r8127' or field('depends')
-            or field('vermagic')!=m['vermagic'] or not m['vermagic'].startswith(m['kernel']+' ')):
-            raise ValueError('Unexpected module identity')
-        m.update(format=1,driver=full_version,xz=b64(xz),xz_sha256=sha(xz))
-        records.append(signed(m,key))
+        name=target.parent.name
+        standard=module(m,dest/(name+'.ko.xz'),1)
+        records.append(signed(standard,key))
+        if name in pins:
+            trial=ROOT/'build/trial'/name
+            meta=json.loads((trial/'target.json').read_text())
+            expected=dict(m,sha256=pins[name],revision=m['revision']+2,
+                          patch_sha256=sha((ROOT/'trial/r8127-11.017.02.patch').read_bytes()))
+            if meta!=expected or pins[name]==m['sha256'] or m['driver']!='11.017.02':
+                raise ValueError('Review the experimental build for '+name)
+            # Format 2 cannot be accepted by any Standard catalog reader.
+            candidate=module(meta,trial/'test1-r8127.ko.xz',2)
+            candidate.update(standard_sha256=m['sha256'],standard_revision=m['revision'])
+            trials[m['image']]=signed(candidate,key)
     if not records: raise ValueError('No packages')
-    seed=compact({'records':records})
+    if experimental and (not trials or len(trials)!=len(pins)): raise ValueError('Missing experimental builds')
+    seed=compact({'records':records,'experimental':trials})
     if len(seed)>16777216: raise ValueError('Catalog exceeds loader limit')
     src=ROOT/'src'
     php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
     xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
                    icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    ET.SubElement(xml,'CHANGES').text='The Installed Plugins list now shows Realtek RTL8127 Driver. Select the network icon to open settings. Driver packages are unchanged. Hardware validation is pending. Verify independent console access before enabling the loader.'
+    ET.SubElement(xml,'CHANGES').text='Choose Standard or a separately signed Experimental trial in Settings. An unconfirmed trial returns to Standard on the following boot. Test on spare hardware. Standard is the default. Hardware validation is pending. Verify independent console access before enabling the loader.'
     def file(name,data,mode='0644'):
         f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)
         ET.SubElement(f,'SHA256').text=sha(data)
@@ -82,6 +103,7 @@ if __name__=='__main__':
     parser.add_argument('--key',required=True,type=Path)
     parser.add_argument('--version',required=True)
     parser.add_argument('--dist',type=Path,default=ROOT/'dist')
+    parser.add_argument('--experimental',action='store_true',help='Include pinned trial builds separately from Standard')
     args=parser.parse_args()
     if args.key.resolve().is_relative_to(ROOT): raise SystemExit('Keep signing keys outside the repository')
-    package(args.key,args.version,args.dist)
+    package(args.key,args.version,args.dist,args.experimental)

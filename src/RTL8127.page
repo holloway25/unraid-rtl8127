@@ -15,6 +15,15 @@ try {
         \RTL8127\check($rtlToken && hash_equals($rtlToken, $_POST['csrf_token']??''),'Reload the page to renew the session');
         $rtlLock=$rtl->lock();
         switch ($_POST['rtl_action']) {
+            case 'standard':
+                $rtl->standard();
+                $rtlNotice='Standard selected. Restart to switch if Experimental is running.'; break;
+            case 'experimental':
+            case 'keep':
+                \RTL8127\check(($_POST['trial_ack']??'')==='yes','Confirm the trial precautions first');
+                $keepTrial=$_POST['rtl_action']==='keep';
+                $rtl->selectExperimental($keepTrial);
+                $rtlNotice=$keepTrial?'Experimental confirmed for this image.':'Restart to try Experimental once.'; break;
             case 'refresh': $rtl->refresh(); $rtlNotice='Driver check completed.'; break;
             case 'enable':
                 \RTL8127\check(($_POST['bench']??'')==='yes','Confirm access to a separate recovery console first');
@@ -27,10 +36,20 @@ try {
             case 'retry': $rtl->retry(); $rtlNotice='Trial allowed again on the next matching boot.'; break;
             default: throw new \InvalidArgumentException('Unknown action');
         }
-        fclose($rtlLock);
     }
-    $rtlText=$rtl->status();
-} catch (\Throwable $err) { $rtlNotice=$err->getMessage(); $rtlText=$rtl->status(); }
+} catch (\Throwable $err) { $rtlNotice=$err->getMessage(); }
+finally { if (isset($rtlLock) && is_resource($rtlLock)) fclose($rtlLock); }
+try { $rtlText=$rtl->status($rtlCanRetry); }
+catch (\Throwable $err) { $rtlText='Cannot verify status. '.$err->getMessage(); $rtlCanRetry=false; }
+$rtlSelected=is_file($rtl->base.'/selection');
+$rtlTesting=false;
+$rtlChoiceError='';
+try {
+    \RTL8127\check($rtl->slot() && is_file($rtl->run.'/active'),'Enable and confirm Standard on a test adapter before trying Experimental.');
+    $rtlTesting=isset($rtl->active()[5]);
+    $rtl->loaderReady();
+    $rtl->experimental($rtl->current()[0]);
+} catch (\Throwable $err) { $rtlChoiceError=$err->getMessage(); }
 ?>
 <div style="max-width:860px;padding:1em">
 <h2>Realtek RTL8127ATF SFP+ · <?=$escape8127(\RTL8127\VERSION)?></h2>
@@ -42,6 +61,18 @@ try {
 <input type="hidden" name="csrf_token" value="<?=$escape8127($rtlToken)?>">
 <button type="submit" name="rtl_action" value="refresh">Check for drivers</button>
 <button type="button" onclick="location.assign(location.pathname)">Reload status</button>
+<h3>Driver selection</h3>
+<p><strong>Standard</strong> uses the original Realtek driver. <strong>Experimental</strong> tests the patched driver on this Unraid image only. Changes take effect at boot. The live connection stays in place.</p>
+<?php if ($rtlSelected): ?>
+<button type="submit" name="rtl_action" value="standard">Use Standard on next boot</button>
+<?php elseif ($rtlChoiceError): ?>
+<p><?=$escape8127($rtlChoiceError)?></p>
+<button type="button" disabled>Try Experimental for one boot</button>
+<?php else: ?>
+<p>Experimental has no hardware validation. Use a spare system with separate console access. Standard returns on the following boot unless you keep Experimental.</p>
+<label><input type="checkbox" name="trial_ack" value="yes"> <?=$rtlTesting?'I have verified the Experimental link and management access.':'I have independent console access and accept the risk of losing the link.'?></label>
+<button type="submit" name="rtl_action" value="<?=$rtlTesting?'keep':'experimental'?>"><?=$rtlTesting?'Keep Experimental':'Try Experimental for one boot'?></button>
+<?php endif; ?>
 <h3>Plugin updates</h3>
 <p>Driver downloads are automatic. Installing newer signed versions of the plugin itself is optional.</p>
 <?php if (is_file($rtl->base.'/auto-plugin')): ?>
@@ -52,12 +83,14 @@ try {
 <h3>Early boot selection</h3>
 <p>Use a separate test machine with console access. Hardware binding and recovery still need testing. No adapter will be changed while the server is running.</p>
 <?php if ($rtl->slot()): ?>
+<?php if (!$rtlTesting): ?>
 <p>After testing the selected adapter and management access, confirm its working link. Unconfirmed replacements fall back to the last confirmed driver on the next matching boot.</p>
-<button type="submit" name="rtl_action" value="disable">Disable for next boot</button>
 <button type="submit" name="rtl_action" value="confirm">Confirm working link</button>
-<?php if (str_contains($rtlText,'unconfirmed. Fallback revision')): ?>
+<?php if ($rtlCanRetry): ?>
 <button type="submit" name="rtl_action" value="retry">Retry on next boot</button>
 <?php endif; ?>
+<?php endif; ?>
+<button type="submit" name="rtl_action" value="disable">Disable for next boot</button>
 <?php elseif (count($rtl->devices())===1 && in_array('0x8127',$rtl->devices(),true)): ?>
 <label>PCI device <select name="slot"><option><?=$escape8127(array_key_first($rtl->devices()))?></option></select></label>
 <label><input type="checkbox" name="bench" value="yes"> I have a separate recovery console.</label>

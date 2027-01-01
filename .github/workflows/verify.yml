@@ -2,7 +2,7 @@ name: RTL8127 checks
 on:
   workflow_dispatch:
   push:
-    paths: ['src/**', 'tools/**', 'targets/**', 'tests/**', '.github/workflows/verify.yml']
+    paths: ['src/**', 'tools/**', 'targets/**', 'tests/**', 'trial/**', '.github/workflows/verify.yml']
   schedule:
     - cron: '43 */6 * * *'
 permissions:
@@ -32,6 +32,8 @@ jobs:
           persist-credentials: false
       - name: Check upstream driver separately from the pinned kernel builds
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 tools/watch.py --component driver | tee -a "$GITHUB_STEP_SUMMARY"
   build:
     needs: watch
@@ -58,12 +60,12 @@ jobs:
           set -euo pipefail
           for target in targets/*; do
             os=$(basename "$target")
-            if [[ ! -f dist/$os.ko.xz ]]; then python3 tools/prepare.py "$os" --lean; fi
+            if [[ ! -f dist/$os.ko.xz ]]; then python3 tools/prepare.py "$os" --lean --with-trials; fi
           done
           key=$(mktemp)
           trap 'rm -f "$key"' EXIT
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$key"
-          python3 tools/package.py --key "$key" --version "$(date -u +%Y.%m.%d)"
+          python3 tools/package.py --experimental --key "$key" --version "$(date -u +%Y.%m.%d)"
           python3 tests/run.py --images build --key "$key" | tee dist/tests.log
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()

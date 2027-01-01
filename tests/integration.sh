@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 W=$PWD
 [[ $1 =~ ^7\.4\.[0-9]+(-(rc|beta)\.?[0-9]+)?$ && $2 =~ ^(native|signed|catalog)$ ]]
 inputs=${BUILD_ROOT:-$W/build}
+dist=${TEST_DIST:-$W/dist}
 input="$inputs/$1"
 offset=$(python3 - "$input/bzroot" <<'PY'
 import sys
@@ -12,7 +13,15 @@ offset,=[i for i in range(0,len(data),512) if data[i:i+4]==bytes.fromhex('28b52f
 print(offset+1)
 PY
 )
-count=$(python3 -c 'import json;print(len(json.load(open("dist/catalog.json"))["records"]))')
+count=$(python3 - "$dist/catalog.json" "$inputs/previous/unraid-rtl8127.plg" <<'PY'
+import base64,json,sys,xml.etree.ElementTree as ET
+seed,=[f.findtext('INLINE') for f in ET.parse(sys.argv[2]).findall('FILE') if f.get('Name','').endswith('/seed.json')]
+old=json.loads(base64.b64decode(seed))['records']
+new=json.load(open(sys.argv[1]))['records']
+records=[json.loads(base64.b64decode(e['body'])) for e in old+new]
+print(len({(r['image'],r['revision']) for r in records}))
+PY
+)
 d=$(mktemp -d /tmp/rtl-unraid.XXXXXXXX)
 [[ $(realpath "$d") == "$d" && $d =~ ^/tmp/rtl-unraid\.[a-zA-Z0-9]{8}$ ]] || exit 1
 trap 'rm -rf -- "$d"' EXIT
@@ -22,10 +31,67 @@ unsquashfs -processors 4 -no-progress -no-xattrs -d "$d/root/usr" "$input/bzmodu
 mkdir -p "$d/root"/{boot/config/plugins,boot/config/plugins-removed,run,tmp/plugins,proc,dev,sys,var/log/plugins,var/local/emhttp}
 cp tests/listing.php "$d/root/tmp/"
 cp "$input/bzimage" "$d/root/boot/bzimage"
-cp "$W/dist/unraid-rtl8127.plg" "$d/root/tmp/"
+cp "$dist/unraid-rtl8127.plg" "$d/root/tmp/"
 mkdir -p "$d/root/tmp/old"
 cp "$inputs/previous/unraid-rtl8127.plg" "$d/root/tmp/old/"
-cp "$W/dist/catalog.json" "$d/root/tmp/"
+cp "$dist/catalog.json" "$d/root/tmp/"
+cp "$input/kernel.notes" "$d/root/tmp/"
+cat > "$d/root/tmp/probe.php" <<'END'
+<?php
+namespace RTL8127;
+require '/boot/config/plugins/unraid-rtl8127/driver.php';
+$test=new class extends Driver {
+    function kernel(): string { return trim(read('/tmp/test-kernel')); }
+};
+$lock=$test->lock();
+$slot='0000:04:00.0';
+$dev=$test->target($slot);
+$test->configure($slot);
+$path='/lib/modules/'.$test->kernel().'/extra/unraid-rtl8127/r8127.ko';
+// The installer binary has been replaced with a local stub in this private root.
+check(read('/sbin/insmod')===read('/tmp/mock-insmod'),'Missing isolated test stub');
+try { $test->onAdd($slot); throw new \RuntimeException('Expected simulated rejection'); }
+catch (\RuntimeException $e) { check($e->getMessage()==='insmod failed',$e->getMessage()); }
+check(trim(read("$dev/driver_override"))==='' && !file_exists($path),'Failed load left a reservation or module');
+save('/tmp/allow-mock','yes');
+$test->onAdd($slot);
+$test->onAdd($slot);
+check(!file_exists($test->run.'/error') && $test->active()[0]===$slot,'Repeated scan failed');
+check(trim(read("$dev/driver_override"))==='r8127','Lost reservation');
+$test->confirm();
+$trials=obj(read($test->base.'/experimental.json'));
+if ($trials) {
+    $standard=$test->active();
+    $test->selectExperimental(false);
+    check($test->active()===$standard,'Selection touched the live driver');
+    // Simulated cold boot. The test root contains only fixture PCI devices.
+    foreach ([true,false] as $patched) {
+        unlink($test->run.'/active');
+        unlink($dev.'/driver');
+        unlink($path);
+        save("$dev/driver_override","(null)\n");
+        run(['/sbin/depmod','-a',$test->kernel()]);
+        $test->onAdd($slot);
+        $loaded=$test->active();
+        check(isset($loaded[5])===$patched && ($loaded[4]!==$standard[4])===$patched,
+              'Unexpected boot variant');
+        check(!is_file($test->base.'/selection'),'Trial was not consumed');
+    }
+    echo "PASS Experimental trial and automatic Standard return\n";
+}
+
+echo "PASS stock depmod and modinfo, simulated insertion, cleanup and rescan\n";
+END
+cat > "$d/root/tmp/mock-insmod" <<'END'
+#!/bin/bash
+set -eu
+dev=/sys/bus/pci/devices/0000:04:00.0
+test "$(cat "$dev/driver_override")" = r8127
+test "$1" = "/lib/modules/$(cat /tmp/test-kernel)/extra/unraid-rtl8127/r8127.ko"
+test -s "$1"
+test -e /tmp/allow-mock
+ln -s /sys/bus/pci/drivers/r8127 "$dev/driver"
+END
 cat > "$d/root/tmp/notice.php" <<'END'
 <?php
 namespace RTL8127;
@@ -72,10 +138,20 @@ if [[ $MODE == native ]]; then
   plugin update unraid-rtl8127.plg
 elif [[ $MODE == signed ]]; then
   echo yes > /boot/config/plugins/unraid-rtl8127/auto-plugin
+  # Model a stale GitHub response. Driver staging must survive a plugin failure.
+  if grep -q "Signed plugin update failed" /usr/local/emhttp/plugins/unraid-rtl8127/driver.php; then
+    mv /tmp/unraid-rtl8127.plg /tmp/verified.plg
+    cp /tmp/old/unraid-rtl8127.plg /tmp/unraid-rtl8127.plg
+    if php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php scheduled; then exit 1; fi
+    grep "Signed plugin update failed" /run/unraid-rtl8127/plugin-update
+    cmp /tmp/old/unraid-rtl8127.plg /boot/config/plugins/unraid-rtl8127.plg
+    mv /tmp/verified.plg /tmp/unraid-rtl8127.plg
+  fi
   php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php scheduled
+  test ! -e /run/unraid-rtl8127/plugin-update
 else
   before=$(find /boot/config/plugins/unraid-rtl8127/cache -type f | wc -l)
-  test "$before" -lt "$EXPECTED"
+  test "$before" -le "$EXPECTED"
   php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php scheduled
   grep "$((EXPECTED-before)) new" /run/unraid-rtl8127/refresh
   cmp /boot/config/plugins/unraid-rtl8127.plg /tmp/old/unraid-rtl8127.plg
@@ -128,15 +204,33 @@ if [[ $MODE != catalog ]]; then
   grep -i "restart required" /tmp/notifications/unread/*.notify
   grep "Restart Unraid when convenient" /tmp/notifications/unread/*.notify
   grep "/Settings/RTL8127" /tmp/notifications/unread/*.notify
+  # Run real Unraid module indexing and lookup on the matching image.
+  # /sys is private fixture data and no real module insertion is allowed.
+  mv /sbin/insmod /tmp/original-insmod
+  install -m 755 /tmp/mock-insmod /sbin/insmod
+  mkdir -p /sys/kernel
+  cp /tmp/kernel.notes /sys/kernel/notes
+  echo "(null)" > "$dev/driver_override"
+  kernel=$(php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php status | awk "/^Next boot/ {print \$3}")
+  [[ $kernel =~ ^6\.18\.[0-9]+-Unraid$ ]]
+  echo "$kernel" >/tmp/test-kernel
+  mkdir -p "/lib/modules/$kernel"
+  touch "/lib/modules/$kernel/"{modules.dep,modules.order,modules.builtin,modules.builtin.modinfo}
+  mv /var/log/plugins/unraid-rtl8127.plg /tmp/registered
+  php /tmp/probe.php
+  mv /tmp/registered /var/log/plugins/unraid-rtl8127.plg
 fi
 
 plugin remove unraid-rtl8127.plg
 test ! -e /boot/config/plugins/unraid-rtl8127/rtl8127.cron
 test ! -e /usr/local/emhttp/plugins/unraid-rtl8127
+test ! -e /boot/config/plugins/unraid-rtl8127/experimental.json
+test ! -e /boot/config/plugins/unraid-rtl8127/selection
 test ! -e /usr/local/emhttp/plugins/dynamix.plugin.manager/post-hooks/unraid-rtl8127
 test ! -e /boot/config/plugins/unraid-rtl8127/driver.php
 test ! -e /boot/config/plugins/unraid-rtl8127/auto-plugin
-test "$(find /boot/config/plugins/unraid-rtl8127/cache -type f | wc -l)" = "$EXPECTED"
+test ! -e /boot/config/udev/59-unraid-rtl8127.rules
+test "$(find /boot/config/plugins/unraid-rtl8127/cache -name "*.json" -type f | wc -l)" = "$EXPECTED"
 if [[ -f /etc/cron.d/root ]] && grep -q "unraid-rtl8127" /etc/cron.d/root; then exit 1; fi
 echo PASS
 '
