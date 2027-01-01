@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
-from package import ROOT, compact, manifest_bytes, module, sha
+from package import EXPERIMENTAL_REVISION, ROOT, compact, manifest_bytes, module, sha
 
 PUBLIC = ROOT/'tools/release.pub'
 FINGERPRINT = 'eaf6fc1ae05fc985a686a37a699a1b8c754499205821289fd72eed6e4f5e1c0b'
@@ -85,7 +85,7 @@ def verify_pair(manifest, catalog, work):
         verify_module(envelope, pin, 1, work)
         if name in trials:
             check(trials[name] != pin['sha256'], 'Experimental matches Standard')
-            meta = dict(pin, sha256=trials[name], revision=pin['revision']+2, patch_sha256=patch,
+            meta = dict(pin, sha256=trials[name], revision=EXPERIMENTAL_REVISION, patch_sha256=patch,
                         standard_sha256=pin['sha256'], standard_revision=pin['revision'])
             verify_module(payload['experimental'][image], meta, 2, work)
             patched.add(image)

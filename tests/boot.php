@@ -205,6 +205,13 @@ if ($experiments) {
     $good=$d->state($id);
     $record=$experiments[$id];
     $trial=$d->decode($record,2);
+    foreach (['once','enable','keep'] as $oldMode) {
+        save($choice,json_encode([$slot,$id,str_repeat('a',64),$oldMode]));
+        boot('7.4.1');
+        $d->early($slot);
+        ok(!isset($d->active()[5]) && !is_file($choice) && $d->state($id)===$good,
+           "Replacing an Experimental build invalidates the previous $oldMode hash and preserves Standard");
+    }
     reject(fn()=>$d->stage(json_encode(['records'=>[$record]])),'Experimental cannot enter Standard feed');
     reject(fn()=>$d->decode($b,2),'Standard cannot impersonate Experimental');
     reject(fn()=>$d->selectExperimental('keep'),'Cannot keep a driver before trying it');

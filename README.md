@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.01c** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.01d** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -21,9 +21,9 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 
 ## Switching between Standard and Experimental
 
-**Standard** is the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
+**Standard** is the default and uses the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
-**Upgrading from an earlier version?** Confirm the working Standard link again before making a new Experimental selection. Previously kept Experimental selections remain valid for the same adapter address, image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
+**Upgrading from Experimental revision 3?** Revision 4 changes the Experimental package hash. The next normal boot uses Standard. Verify the link, confirm Standard if needed and select revision 4 explicitly. An existing choice only persists for the same adapter address, boot image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
 
 In **Settings → Realtek RTL8127 Driver**, enable the loader for the test adapter, restart manually and verify the Standard link and VLANs. Choose **Confirm working link** to establish a fallback. Under **Driver selection**, acknowledge console access and choose how to use Experimental.
 
@@ -101,7 +101,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01c --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.01d --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 ```
 

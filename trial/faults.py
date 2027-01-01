@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as temp:
     functions=[
         span(c,'#define R8127_SDS_IIC_EN','// sds address'),
         c[c.index('static int\nrtl8127_read_sfp_module_eeprom'):],
-        span(c,'static void\nrtl8127_set_sds_phy_caps_8127','static void\nrtl8127_set_sds_phy_caps('),
+        span(c,'int\nrtl8127_sfp_target_speed(', 'static int\nrtl8127_hw_sds_phy_config('),
         span(n,'static void\nrtl8127_sds_sfp_cap_checker','/*\nstatic void\n#if LINUX_VERSION_CODE'),
         'static int alloc_check(struct net_device *dev) { int rc=0;\n'+
         span(n,'        if (!dev->tstats)','#endif //LINUX_VERSION_CODE')+
@@ -73,3 +73,24 @@ with tempfile.TemporaryDirectory() as temp:
         subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Wno-unused-parameter','-Werror',
                         '-DPATCHED='+str(version),'-I',d,root/'trial/compare.c','-o',d/'compare'],check=True)
         subprocess.run([d/'compare'],check=True)
+
+    # Run actual fibre configuration, register polling and ethtool callbacks.
+    # The fixture aborts before the unused copper setup branch.
+    paths='\n'.join([
+        span(n,'static void\nrtl8127_link_down_patch(', 'static void\n_rtl8127_check_link_status('),
+        span(c,'static int\nrtl8127_sfp_10g_compliance', 'bool\nrtl8127_check_fiber_mode_support'),
+        span(n, 'static void\nrtl8127_sds_sfp_cap_checker','/*\nstatic void\n#if LINUX_VERSION_CODE'),
+        span(n, 'static bool\nrtl8127_is_speed_mode_valid','static bool\nrtl8127_is_duplex_mode_valid'),
+        span(n, 'static int\nrtl8127_set_speed_xmii(', '        giga_ctrl = rtl8127_mdio_read(tp, MII_CTRL1000);'),
+        '        abort(); /* copper path is outside this fixture */',
+        span(n, '\nset_speed:\n', '#if LINUX_VERSION_CODE > KERNEL_VERSION(2,4,22)\nstatic int\nrtl8127_set_settings'),
+        span(n, 'static void rtl8127_get_pauseparam(', 'static u32\nrtl8127_get_msglevel'),
+        span(n, 'static int\nrtl_ethtool_get_eee(struct net_device *net, struct ethtool_keee *edata)',
+             '#else\nstatic int\nrtl_ethtool_get_eee(')
+    ])
+    (d/'serdes.h').write_text(paths)
+    for opt in ('-O0','-O2'):
+        subprocess.run(['cc','-std=c11',opt,'-Wall','-Wextra','-Werror',
+                        '-Wno-unused-variable','-Wno-unused-parameter','-I',d,
+                        root/'trial/serdes.c','-o',d/'serdes'],check=True)
+        subprocess.run([d/'serdes'],check=True)

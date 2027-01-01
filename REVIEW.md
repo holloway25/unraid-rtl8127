@@ -1,4 +1,12 @@
-# Release review for 2027.01.01c
+# Release review for 2027.01.01d
+
+Standard remains the default. All four signed Standard records match 2027.01.01c. [Experimental revision 4](trial/README.md) changes speed setup and retry, module detection, pause settings and Energy Efficient Ethernet reporting. Previous Experimental selections are tied to the old module hash and revert to Standard at the next normal boot. Loading remains disabled on a new installation.
+
+The four Experimental modules each built twice with identical results. The simulated register tests exercise 72 timeout cases and 3,072 rate combinations. The combined package passed 197 checks, including all eight modules and the three previous selection modes. The Standard-only package passed 110 checks. The four isolated Unraid userspaces passed native upgrade, signed upgrade and catalog refresh tests with disposable keys. The release verifier checks the published files against the project public key.
+
+Physical validation is pending. For VLAN tests compare tagged and untagged traffic with the same MTU and peer, measure CPU use, and check transmit checksum and segmentation on the receiving system. Tagged IPv6 offload settings are unchanged.
+
+## Release review for 2027.01.01c
 
 The four Standard and four Experimental modules are byte-for-byte unchanged from 2027.01.01b. This update changes the loader, settings, release checks and build evidence.
 

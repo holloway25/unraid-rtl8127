@@ -8,6 +8,14 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 #define U8_MAX UINT8_MAX
+#define SFP_PHYS_ID 0
+#define SFF8024_ID_SFP 3
+#define SFP_COMPLIANCE 3
+#define SFP_CABLE_SPEC 60
+#define BIT_0 1
+#define BIT_2 4
+#define ADVERTISED_1000baseT_Full (1u<<5)
+#define ADVERTISED_10000baseT_Full (1u<<12)
 #define BIT_1 2
 #define BIT_3 8
 #define BIT_8 256
@@ -35,7 +43,7 @@ struct net_device { void *tstats; struct rtl8127_private *priv; };
 struct rtl8127_private {
     bool sds_sfp_connected, attached, detect;
     int autoneg, phy_lock, address, request, fail_tx, fail_rx, enabled;
-    u32 speed, HwSerDesSfpCap;
+    u32 speed, HwSerDesSfpCap, advertising;
     bool fiber;
     int bank, reads, unplug, a2_sessions;
     u8 eeprom[512];
@@ -44,7 +52,7 @@ struct rtl8127_private {
 #define r8127_spin_unlock(p,f) do { (void)(f); assert(--*(p)==0); } while (0)
 #define rtl8127_sds_sfp_connected_8127(p) ((p)->attached)
 #define rtl8127_sds_phy_enable_mod_abs_pin_8127(p,v) ((p)->detect=(v))
-#define _rtl8127_set_sds_phy_caps_8127(p,v) ((p)->HwSerDesSfpCap=(v))
+#define _rtl8127_set_sds_phy_caps_8127(p,v) (((p)->HwSerDesSfpCap=(v)),0)
 static void rtl8127_mac_ocp_write(struct rtl8127_private *p, u16 reg, u16 val)
 {
     if (reg==0xe26c) { p->enabled=val; p->request=0; }
@@ -78,6 +86,20 @@ int main(void)
     dev.tstats=&dev;
     assert(alloc_check(&dev)==0);
     struct rtl8127_private p={.attached=true,.autoneg=1,.speed=10000,.fail_rx=-1};
+    p.advertising=ADVERTISED_1000baseT_Full | ADVERTISED_10000baseT_Full;
+    p.eeprom[0]=3;
+    p.eeprom[8]=4;
+    p.eeprom[60]=1;
+    assert(rtl8127_sds_If_i2c_is_10g_sfp_cap(&p)==1 && !p.enabled);
+    for (int i=0;i<4;i++) {
+        p.fail_rx=(int[]){0,3,8,60}[i];
+        assert(rtl8127_sds_If_i2c_is_10g_sfp_cap(&p)==-ETIMEDOUT && !p.enabled);
+    }
+    p.fail_rx=-1;
+    p.eeprom[8]=0;
+    assert(!rtl8127_sds_If_i2c_is_10g_sfp_cap(&p) && !p.enabled);
+    p.eeprom[3]=0x10;
+    assert(rtl8127_sds_If_i2c_is_10g_sfp_cap(&p)==1 && !p.enabled);
     p.eeprom[12]=103;
     assert(rtl8127_sds_If_i2c_is_10g_sfp_cap(&p)==1 && !p.enabled);
     p.eeprom[12]=13;
@@ -109,6 +131,7 @@ int main(void)
     rtl8127_sds_sfp_cap_checker(&p);
     assert(!p.sds_sfp_connected);
     p.attached=true;
+    p.advertising=ADVERTISED_1000baseT_Full;
     p.speed=1000;
     rtl8127_sds_sfp_cap_checker(&p);
     assert(p.sds_sfp_connected && p.HwSerDesSfpCap==1000);

@@ -3,6 +3,7 @@ import argparse, base64, hashlib, json, lzma, re, subprocess, xml.etree.ElementT
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
+EXPERIMENTAL_REVISION=4
 APP='/usr/local/emhttp/plugins/unraid-rtl8127'
 HOOK='/usr/local/emhttp/plugins/dynamix.plugin.manager/post-hooks/unraid-rtl8127'
 URL='https://raw.githubusercontent.com/holloway25/unraid-rtl8127/main/unraid-rtl8127.plg'
@@ -36,7 +37,12 @@ def manifest_bytes(seed,pub,version):
     php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
     xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
                    icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    ET.SubElement(xml,'CHANGES').text='Failed first activations expire. Standard recovery takes priority over newer updates. Low boot storage uses a verified fallback. Reconfirm the Standard link for this PCI address before selecting Experimental. Driver binaries are unchanged.'
+    changes='Standard driver packages only.'
+    if json.loads(seed)['experimental']:
+        changes=('Experimental revision 4 retries failed SFP+ setup, honours advertised speeds and rejects '
+                 'unsupported pause settings. Standard is unchanged. Previous Experimental selections return '
+                 'to Standard at next boot. Confirm the Standard link before selecting the new build.')
+    ET.SubElement(xml,'CHANGES').text=changes
     def file(name,data,mode='0644'):
         f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)
         ET.SubElement(f,'SHA256').text=sha(data)
@@ -78,7 +84,7 @@ def package(key,version,dest,experimental=False):
         if name in pins:
             trial=ROOT/'build/trial'/name
             meta=json.loads((trial/'target.json').read_text())
-            expected=dict(m,sha256=pins[name],revision=m['revision']+2,
+            expected=dict(m,sha256=pins[name],revision=EXPERIMENTAL_REVISION,
                           patch_sha256=sha((ROOT/'trial/r8127-11.017.02.patch').read_bytes()))
             if meta!=expected or pins[name]==m['sha256'] or m['driver']!='11.017.02':
                 raise ValueError('Review the experimental build for '+name)

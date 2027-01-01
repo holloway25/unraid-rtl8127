@@ -19,7 +19,7 @@
  #include <linux/mii.h>
  
  #include "r8127.h"
-@@ -132,96 +133,47 @@
+@@ -132,96 +133,74 @@
          return (u8)rtl8127_mac_ocp_read(tp, R8127_SDS_IIC_DATA_CMD);
  }
  
@@ -44,7 +44,10 @@
 -
 -static void
 -rtl8127_sds_If_i2c_send_data(struct rtl8127_private *tp, u8 *wdata, u16 len, u8 stop_en)
--{
++/* Holloway, 2026-12-31: keep a timeout distinct from a valid 0xff. */
++static int
++rtl8127_sds_If_i2c_read_byte(struct rtl8127_private *tp, u8 addr)
+ {
 -        u16 data;
 -
 -        if (!wdata)
@@ -52,7 +55,8 @@
 -
 -        while (len) {
 -                rtl8127_sds_If_i2c_wait_cmd_done(tp);
--
++        unsigned int retry;
+ 
 -                data = *wdata;
 -                if (len == 1 && stop_en == R8127_SDS_IIC_WI_STOP)
 -                        data |= R8127_SDS_IIC_CMD_STOP;
@@ -60,22 +64,6 @@
 -
 -                len--;
 -                wdata++;
--        }
--}
--
--static u8
-+/* Holloway, 2026-12-31: keep a timeout distinct from a valid 0xff. */
-+static int
- rtl8127_sds_If_i2c_read_byte(struct rtl8127_private *tp, u8 addr)
- {
--        u32 timeout = 0, waitcount = 10000;
--        u8 data;
--
--        rtl8127_sds_If_i2c_send_data(tp, &addr, 1, R8127_SDS_IIC_WO_STOP);
--        rtl8127_sds_If_i2c_send_cmd(tp, R8127_SDS_IIC_READ_OPERATION, R8127_SDS_IIC_WI_STOP, R8127_SDS_IIC_WI_RESTART);
--        while (rtl8127_sds_If_i2c_rx_full_flag(tp) == 0 && timeout++ < waitcount)
-+        unsigned int retry;
-+
 +        if (!rtl8127_sds_If_i2c_wait_cmd_done(tp))
 +                return -ETIMEDOUT;
 +        rtl8127_mac_ocp_write(tp, R8127_SDS_IIC_DATA_CMD, addr);
@@ -88,21 +76,48 @@
 +        for (retry = 0; retry < 10000; retry++) {
 +                if (rtl8127_sds_If_i2c_rx_full_flag(tp))
 +                        return rtl8127_sds_If_i2c_data_cmd_read_byte(tp);
-                 udelay(1);
++                udelay(1);
+         }
++        return -ETIMEDOUT;
+ }
+ 
+-static u8
+-rtl8127_sds_If_i2c_read_byte(struct rtl8127_private *tp, u8 addr)
++/* SFF-8472 compliance bytes, following Linux sfp_parse_support(). */
++static int
++rtl8127_sfp_10g_compliance(struct rtl8127_private *tp)
+ {
+-        u32 timeout = 0, waitcount = 10000;
+-        u8 data;
+-
+-        rtl8127_sds_If_i2c_send_data(tp, &addr, 1, R8127_SDS_IIC_WO_STOP);
+-        rtl8127_sds_If_i2c_send_cmd(tp, R8127_SDS_IIC_READ_OPERATION, R8127_SDS_IIC_WI_STOP, R8127_SDS_IIC_WI_RESTART);
+-        while (rtl8127_sds_If_i2c_rx_full_flag(tp) == 0 && timeout++ < waitcount)
+-                udelay(1);
 -
 -        if (timeout < waitcount)
 -                data = rtl8127_sds_If_i2c_data_cmd_read_byte(tp);
 -        else
 -                data = U8_MAX;
--
++        int value;
+ 
 -        return data;
--}
--
++        value = rtl8127_sds_If_i2c_read_byte(tp, SFP_PHYS_ID);
++        if (value < 0 || value != SFF8024_ID_SFP)
++                return value < 0 ? value : 0;
++        value = rtl8127_sds_If_i2c_read_byte(tp, SFP_COMPLIANCE);
++        if (value < 0)
++                return value;
++        if (value & 0xf0) /* 10G SR, LR, LRM or ER */
++                return 1;
++        value = rtl8127_sds_If_i2c_read_byte(tp, SFP_COMPLIANCE + 5);
++        if (value < 0 || !(value & BIT_2)) /* Passive copper */
++                return value < 0 ? value : 0;
++        value = rtl8127_sds_If_i2c_read_byte(tp, SFP_CABLE_SPEC);
++        return value < 0 ? value : !!(value & BIT_0); /* SFF-8431 App E */
+ }
+ 
 -bool
-+        }
-+        return -ETIMEDOUT;
-+}
-+
 +int
  rtl8127_sds_If_i2c_is_10g_sfp_cap(struct rtl8127_private *tp)
  {
@@ -116,12 +131,20 @@
 -        ext_br_max = rtl8127_sds_If_i2c_read_byte(tp, 0x42);
 -
 +        rate = rtl8127_sds_If_i2c_read_byte(tp, 0x0c);
++        if (!rate) {
++                int supported = rtl8127_sfp_10g_compliance(tp);
++
++                rtl8127_sds_If_i2c_disable(tp);
++                return supported;
++        }
 +        if (rate == U8_MAX) {
 +                unit = 250;
 +                rate = rtl8127_sds_If_i2c_read_byte(tp, 0x42);
 +        }
          rtl8127_sds_If_i2c_disable(tp);
--
++        if (rate < 0)
++                return rate;
+ 
 -        if (base_br_nom == U8_MAX)
 -                br_nom = ext_br_max * 250;
 -        else
@@ -133,44 +156,377 @@
 -                b10gSfp = true;
 -
 -        return b10gSfp;
--}
--
++        return rate * unit >= 10000;
+ }
+ 
 -static bool
 -rtl8127_sds_If_i2c_is_sff_8472_comp(struct rtl8127_private *tp)
 -{
 -        return tp->HwSerDesSfpCap == SPEED_10000 ? true : false;
 -}
-+        if (rate < 0)
-+                return rate;
-+
-+        return rate * unit >= 10000;
-+}
-+
  
  // sds address
  #define R8127_SDS_8127_CMD 0x2348
-@@ -497,10 +449,16 @@
-         u32 cap;
+@@ -250,8 +229,8 @@
+         return false;
+ }
  
-         if (tp->autoneg == AUTONEG_ENABLE) {
+-u16
+-rtl8127_sds_phy_read_8127(struct rtl8127_private *tp, u16 index, u16 page,
++static int
++rtl8127_sds_phy_read_checked(struct rtl8127_private *tp, u16 index, u16 page,
+                           u16 reg)
+ {
+         RTL_W16(tp, R8127_SDS_8127_ADDR,
+@@ -260,11 +239,20 @@
+ 
+         if (rtl8127_wait_8127_sds_cmd_done(tp))
+                 return RTL_R16(tp, R8127_SDS_8127_DATA_OUT);
+-        else
+-                return 0xffff;
++        return -ETIMEDOUT;
+ }
+ 
+-void
++/* Preserve the vendor diagnostic interface. Setup uses the checked read. */
++u16
++rtl8127_sds_phy_read_8127(struct rtl8127_private *tp, u16 index, u16 page,
++                          u16 reg)
++{
++        int val = rtl8127_sds_phy_read_checked(tp, index, page, reg);
++
++        return val < 0 ? 0xffff : val;
++}
++
++int
+ rtl8127_sds_phy_write_8127(struct rtl8127_private *tp, u16 index, u16 page,
+                            u16 reg, u16 val)
+ {
+@@ -274,44 +262,35 @@
+         RTL_W16(tp, R8127_SDS_8127_CMD,
+                 R8127_SDS_8127_CMD_IN | R8127_SDS_8127_WE_IN);
+ 
+-        rtl8127_wait_8127_sds_cmd_done(tp);
++        return rtl8127_wait_8127_sds_cmd_done(tp) ? 0 : -ETIMEDOUT;
+ }
+ 
+-static void
++static int
+ rtl8127_clear_and_set_sds_phy_bit(struct rtl8127_private *tp, u16 index,
+                                   u16 page, u16 addr, u16 clearmask,
+                                   u16 setmask)
+ {
+-        u16 val;
++        int val = rtl8127_sds_phy_read_checked(tp, index, page, addr);
+ 
+-        val = rtl8127_sds_phy_read_8127(tp, index, page, addr);
++        if (val < 0)
++                return val;
+         val &= ~clearmask;
+         val |= setmask;
+-        rtl8127_sds_phy_write_8127(tp, index, page, addr, val);
++        return rtl8127_sds_phy_write_8127(tp, index, page, addr, val);
+ }
+ 
+-static void
++static int
+ rtl8127_clear_sds_phy_bit(struct rtl8127_private *tp, u16 index, u16 page,
+                           u16 addr, u16 mask)
+ {
+-        rtl8127_clear_and_set_sds_phy_bit(tp,
+-                                          index,
+-                                          page,
+-                                          addr,
+-                                          mask,
+-                                          0);
++        return rtl8127_clear_and_set_sds_phy_bit(tp, index, page, addr, mask, 0);
+ }
+ 
+-static void
++static int
+ rtl8127_set_sds_phy_bit(struct rtl8127_private *tp, u16 index,
+                         u16 page, u16 addr, u16 mask)
+ {
+-        rtl8127_clear_and_set_sds_phy_bit(tp,
+-                                          index,
+-                                          page,
+-                                          addr,
+-                                          0,
+-                                          mask);
++        return rtl8127_clear_and_set_sds_phy_bit(tp, index, page, addr, 0, mask);
+ }
+ 
+ static void
+@@ -360,45 +339,54 @@
+         return !(RTL_R16(tp, 0x2400) & BIT_12);
+ }
+ 
+-static void
++static int
+ rtl8127_set_sds_phy_fc_1g_8127(struct rtl8127_private *tp)
+ {
+         if (tp->fcpause == rtl8127_fc_full) {
+                 RTL_W16(tp, 0x233E, RTL_R16(tp, 0x233E) | (BIT_6 | BIT_5));
+-                rtl8127_set_sds_phy_bit(tp, 0, 2, 4, BIT_8 | BIT_7);
++                return rtl8127_set_sds_phy_bit(tp, 0, 2, 4, BIT_8 | BIT_7);
+         } else {
+                 RTL_W16(tp, 0x233E, RTL_R16(tp, 0x233E) & ~(BIT_6 | BIT_5));
+-                rtl8127_clear_sds_phy_bit(tp, 0, 2, 4, BIT_8 | BIT_7);
++                return rtl8127_clear_sds_phy_bit(tp, 0, 2, 4, BIT_8 | BIT_7);
+         }
+ }
+ 
+-static void
++static int
+ _rtl8127_set_sds_phy_caps_1g_8127_common(struct rtl8127_private *tp)
+ {
+         u16 val;
++        int err;
+ 
+-        rtl8127_set_sds_phy_bit(tp, 0, 1, 31, BIT_3);
+-        rtl8127_clear_and_set_sds_phy_bit(tp,
+-                                          0,
+-                                          2,
+-                                          0,
+-                                          BIT_13 | BIT_12 | BIT_6,
+-                                          BIT_12 | BIT_6);
+-        rtl8127_set_sds_phy_bit(tp, 0, 0, 4, BIT_2);
++        err = rtl8127_set_sds_phy_bit(tp, 0, 1, 31, BIT_3);
++        if (err)
++                return err;
++        err = rtl8127_clear_and_set_sds_phy_bit(tp, 0, 2, 0,
++                                               BIT_13 | BIT_12 | BIT_6,
++                                               BIT_12 | BIT_6);
++        if (err)
++                return err;
++        err = rtl8127_set_sds_phy_bit(tp, 0, 0, 4, BIT_2);
++        if (err)
++                return err;
+         RTL_W16(tp, 0x233A, 0x8004);
+ 
+         val = RTL_R16(tp, 0x233E);
+         val &= ~(BIT_13 | BIT_12 | BIT_1 | BIT_0);
+         val |= BIT_1;
+         RTL_W16(tp, 0x233E, val);
++        return 0;
+ }
+ 
+-static void
++static int
+ rtl8127_set_sds_phy_caps_1g_8127(struct rtl8127_private *tp)
+ {
+-        rtl8127_set_sds_phy_fc_1g_8127(tp);
++        int err = rtl8127_set_sds_phy_fc_1g_8127(tp);
+ 
+-        _rtl8127_set_sds_phy_caps_1g_8127_common(tp);
++        if (err)
++                return err;
++        err = _rtl8127_set_sds_phy_caps_1g_8127_common(tp);
++        if (err)
++                return err;
+ 
+         if (tp->pci_dev->revision == 0x08) {
+                 rtl8127_mdio_direct_write_phy_ocp(tp, 0xC40A, 0x0);
+@@ -411,32 +399,34 @@
+                                                       0x000C);
+         }
+ 
+-        tp->HwSerDesSfpCap = SPEED_1000;
++        return 0;
+ }
+ 
+-static void
++static int
+ rtl8127_sds_phy_exit_1g_8127(struct rtl8127_private *tp)
+ {
+-        rtl8127_clear_sds_phy_bit(tp, 0, 1, 31, BIT_3);
+-        rtl8127_clear_and_set_sds_phy_bit(tp,
+-                                          0,
+-                                          2,
+-                                          0,
+-                                          BIT_13 | BIT_12 | BIT_6,
+-                                          BIT_6);
++        int err = rtl8127_clear_sds_phy_bit(tp, 0, 1, 31, BIT_3);
+ 
++        if (err)
++                return err;
++        err = rtl8127_clear_and_set_sds_phy_bit(tp, 0, 2, 0,
++                                               BIT_13 | BIT_12 | BIT_6,
++                                               BIT_6);
++        if (err)
++                return err;
+         rtl8127_sds_phy_reset(tp);
++        return 0;
+ }
+ 
+-static void
++static int
+ rtl8127_set_sds_phy_fc_10g_8127(struct rtl8127_private *tp)
+ {
+         if (tp->fcpause == rtl8127_fc_full) {
+                 RTL_W16(tp, 0x233E, RTL_R16(tp, 0x233E) | (BIT_6 | BIT_5));
+-                rtl8127_set_sds_phy_bit(tp, 0, 31, 11, BIT_3 | BIT_2);
++                return rtl8127_set_sds_phy_bit(tp, 0, 31, 11, BIT_3 | BIT_2);
+         } else {
+                 RTL_W16(tp, 0x233E, RTL_R16(tp, 0x233E) & ~(BIT_6 | BIT_5));
+-                rtl8127_clear_sds_phy_bit(tp, 0, 31, 11, BIT_3 | BIT_2);
++                return rtl8127_clear_sds_phy_bit(tp, 0, 31, 11, BIT_3 | BIT_2);
+         }
+ }
+ 
+@@ -453,10 +443,13 @@
+         RTL_W16(tp, 0x233E, val);
+ }
+ 
+-static void
++static int
+ rtl8127_set_sds_phy_caps_10g_8127(struct rtl8127_private *tp)
+ {
+-        rtl8127_set_sds_phy_fc_10g_8127(tp);
++        int err = rtl8127_set_sds_phy_fc_10g_8127(tp);
++
++        if (err)
++                return err;
+ 
+         _rtl8127_set_sds_phy_caps_10g_8127_common(tp);
+ 
+@@ -471,61 +464,73 @@
+                                                       0x000C);
+         }
+ 
+-        tp->HwSerDesSfpCap = SPEED_10000;
++        return 0;
+ }
+ 
+-void
++int
+ _rtl8127_set_sds_phy_caps_8127(struct rtl8127_private *tp, u32 cap)
+ {
+-        rtl8127_sds_phy_exit_1g_8127(tp);
++        int err;
+ 
++        /* A partial configuration must be retried even at the same rate. */
++        tp->HwSerDesSfpCap = SPEED_UNKNOWN;
++        tp->sds_sfp_connected = false;
++        err = rtl8127_sds_phy_exit_1g_8127(tp);
++        if (err)
++                return err;
+         switch (cap) {
+         case SPEED_10000:
+-                rtl8127_set_sds_phy_caps_10g_8127(tp);
++                err = rtl8127_set_sds_phy_caps_10g_8127(tp);
+                 break;
+         case SPEED_1000:
+-                rtl8127_set_sds_phy_caps_1g_8127(tp);
++                err = rtl8127_set_sds_phy_caps_1g_8127(tp);
+                 break;
+         default:
+-                break;
++                return -EINVAL;
+         }
++        if (!err)
++                tp->HwSerDesSfpCap = cap;
++        return err;
++}
++
++/* Keep initial setup and module insertion on the same rate policy. */
++int
++rtl8127_sfp_target_speed(struct rtl8127_private *tp)
++{
++        int result;
++
++        if (tp->autoneg != AUTONEG_ENABLE)
++                return tp->speed;
++        if (!rtl8127_sds_sfp_connected_8127(tp))
++                return -ENOLINK;
++        result = rtl8127_sds_If_i2c_is_10g_sfp_cap(tp);
++        if (result < 0)
++                return result;
++        if (result && (tp->advertising & ADVERTISED_10000baseT_Full))
++                return SPEED_10000;
++        if (tp->advertising & ADVERTISED_1000baseT_Full)
++                return SPEED_1000;
++        return -ENOLINK;
+ }
+ 
+-static void
++static int
+ rtl8127_set_sds_phy_caps_8127(struct rtl8127_private *tp)
+ {
+-        u32 cap;
+-
+-        if (tp->autoneg == AUTONEG_ENABLE) {
 -                if (rtl8127_sds_If_i2c_is_10g_sfp_cap(tp))
 -                        cap = SPEED_10000;
 -                else
 -                        cap = SPEED_1000;
-+                int result = rtl8127_sds_If_i2c_is_10g_sfp_cap(tp);
-+
-+                if (result < 0) {
-+                        rtl8127_sds_phy_enable_mod_abs_pin_8127(tp, true);
-+                        /* The previous setting may have been lost in a reset. */
-+                        tp->HwSerDesSfpCap = SPEED_UNKNOWN;
-+                        tp->sds_sfp_connected = false;
-+                        return;
-+                }
-+                cap = result ? SPEED_10000 : SPEED_1000;
-         } else {
-                 cap = tp->speed;
-         }
-@@ -599,8 +557,13 @@
+-        } else {
+-                cap = tp->speed;
+-        }
+-
+-        /* respect a requested speed lower than the module cap */
+-        cap = min(cap, tp->speed);
++        int cap;
+ 
++        tp->HwSerDesSfpCap = SPEED_UNKNOWN;
++        tp->sds_sfp_connected = false;
+         rtl8127_sds_phy_enable_mod_abs_pin_8127(tp, true);
+-
+-        _rtl8127_set_sds_phy_caps_8127(tp, cap);
++        cap = rtl8127_sfp_target_speed(tp);
++        /* An absent or incompatible module may be replaced later. */
++        if (cap == -ENOLINK)
++                return 0;
++        if (cap < 0)
++                return cap;
++        return _rtl8127_set_sds_phy_caps_8127(tp, cap);
+ }
+ 
+-static void
+-rtl8127_set_sds_phy_caps(struct rtl8127_private *tp)
+-{
+-        switch (tp->HwFiberModeVer) {
+-        case FIBER_MODE_RTL8127ATF:
+-                rtl8127_set_sds_phy_caps_8127(tp);
+-                break;
+-        default:
+-                break;
+-        }
+-}
+-
+-static void
++static int
+ rtl8127_hw_sds_phy_config(struct rtl8127_private *tp)
+ {
+         if (tp->mcfg == CFG_METHOD_2 && tp->pci_dev->revision == 0x09)
+@@ -548,21 +553,15 @@
+                 rtl8127_set_eth_phy_ocp_bit(tp, 0xBF06, (BIT_1 | BIT_0));
+ 
+ 
+-        rtl8127_set_sds_phy_caps(tp);
++        return rtl8127_set_sds_phy_caps_8127(tp);
+ }
+ 
+-void
++int
+ rtl8127_hw_fiber_phy_config(struct rtl8127_private *tp)
+ {
+-        switch (tp->HwFiberModeVer) {
+-        case FIBER_MODE_RTL8127ATF:
+-                rtl8127_hw_sds_phy_config(tp);
+-                break;
+-        default:
+-                break;
+-        }
+-
+-        tp->sds_sfp_connected = false;
++        if (tp->HwFiberModeVer == FIBER_MODE_RTL8127ATF)
++                return rtl8127_hw_sds_phy_config(tp);
++        return 0;
+ }
+ 
+ bool
+@@ -599,8 +598,13 @@
          _rtl8127_sds_If_i2c_Init(tp, dev_addr);
  
          while (byte_cnt > 0) {
@@ -186,7 +542,7 @@
                  addr++;
                  byte_cnt--;
          }
-@@ -610,91 +573,83 @@
+@@ -610,91 +614,83 @@
          return rc;
  }
  
@@ -237,10 +593,9 @@
 +        unsigned int pos, left;
          unsigned long flags;
 -        int ret = -EIO;
--
--        if (!ee || !ee->len || !data)
 +        int ret;
-+
+ 
+-        if (!ee || !ee->len || !data)
 +        if (!ee || !ee->len || !data || ee->offset >= ETH_MODULE_SFF_8472_LEN ||
 +            ee->len > ETH_MODULE_SFF_8472_LEN - ee->offset)
                  return -EINVAL;
@@ -296,7 +651,12 @@
 -
 -                user_data += xfer_size;
 -                start_addr += xfer_size;
--        }
++                if (ret)
++                        return ret;
++                data += len;
++                pos += len;
++                left -= len;
+         }
 -
 -        /* Read A2 section */
 -        if ((start_addr >= ETH_MODULE_SFF_8079_LEN) &&
@@ -323,27 +683,30 @@
 -
 -exit:
 -        return ret;
--}
-+                if (ret)
-+                        return ret;
-+                data += len;
-+                pos += len;
-+                left -= len;
-+        }
 +        return rtl8127_sds_sfp_connected_8127(tp) ? 0 : -EIO;
-+}
+ }
 --- a/r8127_fiber.h
 +++ b/r8127_fiber.h
-@@ -51,7 +51,8 @@
+@@ -47,13 +47,15 @@
+ 
+ u16 rtl8127_sds_phy_read_8127(struct rtl8127_private *tp, u16 index, u16 page,
+                               u16 reg);
+-void rtl8127_sds_phy_write_8127(struct rtl8127_private *tp, u16 index, u16 page,
++int rtl8127_sds_phy_write_8127(struct rtl8127_private *tp, u16 index, u16 page,
                                  u16 reg, u16 val);
- void rtl8127_hw_fiber_phy_config(struct rtl8127_private *tp);
+-void rtl8127_hw_fiber_phy_config(struct rtl8127_private *tp);
++int rtl8127_hw_fiber_phy_config(struct rtl8127_private *tp);
  bool rtl8127_check_fiber_mode_support(struct rtl8127_private *tp);
 -bool rtl8127_sds_If_i2c_is_10g_sfp_cap(struct rtl8127_private *tp);
 +/* Holloway, 2026-12-31: negative values report a read error. */
 +int rtl8127_sds_If_i2c_is_10g_sfp_cap(struct rtl8127_private *tp);
  bool rtl8127_sds_sfp_connected_8127(struct rtl8127_private *tp);
- void _rtl8127_set_sds_phy_caps_8127(struct rtl8127_private *tp, u32 cap);
+-void _rtl8127_set_sds_phy_caps_8127(struct rtl8127_private *tp, u32 cap);
++int rtl8127_sfp_target_speed(struct rtl8127_private *tp);
++int _rtl8127_set_sds_phy_caps_8127(struct rtl8127_private *tp, u32 cap);
  int rtl8127_get_module_info(struct net_device *netdev,
+                             struct ethtool_modinfo *modinfo);
+ int rtl8127_get_module_eeprom(struct net_device *netdev,
 --- a/r8127_n.c
 +++ b/r8127_n.c
 @@ -313,7 +313,6 @@
@@ -383,7 +746,16 @@
  static void
  rtl8127_link_down_patch(struct net_device *dev)
  {
-@@ -4843,13 +4864,11 @@
+@@ -4830,6 +4851,8 @@
+ 
+         r8127_spin_lock(&tp->phy_lock, flags);
+ 
++        /* A module swap may fit entirely between presence polls. */
++        tp->sds_sfp_connected = false;
+         tp->phy_reg_aner = 0;
+         tp->phy_reg_anlpar = 0;
+         tp->phy_reg_gbsr = 0;
+@@ -4843,13 +4866,11 @@
  
          netif_tx_disable(dev);
  
@@ -400,19 +772,138 @@
  
          rtl8127_enable_hw_linkchg_interrupt(tp);
  
-@@ -5850,6 +5869,11 @@
-                         speed = tp->speed;
+@@ -5833,21 +5854,26 @@
+         int giga_ctrl = 0;
+         int ctrl_2500 = 0;
+         int rc = -EINVAL;
++        u8 prev_autoneg, prev_duplex;
++        u32 prev_speed;
++        u64 prev_adv;
+ 
+         r8127_spin_lock(&tp->phy_lock, flags);
+ 
+-        if (HW_FIBER_MODE_ENABLED(tp) && speed == SPEED_UNKNOWN) {
++        if (HW_FIBER_MODE_ENABLED(tp)) {
++                /* With autoneg the reported speed may be the previous link. */
+                 if (autoneg == AUTONEG_ENABLE) {
+                         if (adv & ADVERTISED_10000baseT_Full)
+                                 speed = SPEED_10000;
+                         else if (adv & ADVERTISED_1000baseT_Full)
+                                 speed = SPEED_1000;
+-                        else {
+-                                rc = -EINVAL;
++                        else
+                                 goto out;
+-                        }
+-                } else {
+-                        speed = tp->speed;
++                        duplex = DUPLEX_FULL;
++                } else if (autoneg != AUTONEG_DISABLE ||
++                           !rtl8127_is_speed_mode_valid(tp, speed) ||
++                           duplex != DUPLEX_FULL) {
++                        goto out;
                  }
          }
-+
-+        if (HW_FIBER_MODE_ENABLED(tp) &&
-+            (!rtl8127_is_speed_mode_valid(tp, speed) ||
-+             (autoneg == AUTONEG_DISABLE && duplex != DUPLEX_FULL)))
-+                goto out;
  
-         if (!rtl8127_is_speed_mode_valid(tp, speed)) {
-                 speed = SPEED_10000;
-@@ -6795,6 +6819,8 @@
+@@ -5862,17 +5888,8 @@
+         else
+                 rtl8127_disable_giga_lite(tp);
+ 
+-        if (HW_FIBER_MODE_ENABLED(tp)) {
+-                if (autoneg == AUTONEG_ENABLE && speed == tp->speed &&
+-                    adv != tp->advertising) {
+-                        /* An advertisement-only update carries the previous speed. */
+-                        if (adv & ADVERTISED_10000baseT_Full)
+-                                speed = SPEED_10000;
+-                        else if (adv & ADVERTISED_1000baseT_Full)
+-                                speed = SPEED_1000;
+-                }
++        if (HW_FIBER_MODE_ENABLED(tp))
+                 goto set_speed;
+-        }
+ 
+         giga_ctrl = rtl8127_mdio_read(tp, MII_CTRL1000);
+         giga_ctrl &= ~(ADVERTISE_1000HALF | ADVERTISE_1000FULL);
+@@ -5933,16 +5950,25 @@
+         }
+ 
+ set_speed:
++        prev_autoneg = tp->autoneg;
++        prev_speed = tp->speed;
++        prev_duplex = tp->duplex;
++        prev_adv = tp->advertising;
+         tp->autoneg = autoneg;
+         tp->speed = speed;
+         tp->duplex = duplex;
+         tp->advertising = adv;
+ 
++        rc = rtl8127_hw_fiber_phy_config(tp);
++        if (rc) {
++                /* Retry the last accepted configuration on the next poll. */
++                tp->autoneg = prev_autoneg;
++                tp->speed = prev_speed;
++                tp->duplex = prev_duplex;
++                tp->advertising = prev_adv;
++                goto out;
++        }
+         rtl8127_set_d0_speedup_speed(tp);
+-
+-        rtl8127_hw_fiber_phy_config(tp);
+-
+-        rc = 0;
+ out:
+         r8127_spin_unlock(&tp->phy_lock, flags);
+ 
+@@ -6429,7 +6455,9 @@
+ 
+         rtl8127_mdio_write(tp, 0x1F, 0x0000);
+         bmcr = rtl8127_mdio_read(tp, MII_BMCR);
+-        if ((supported & SUPPORTED_Autoneg) && (bmcr & BMCR_ANENABLE))
++        if (HW_FIBER_MODE_ENABLED(tp))
++                autoneg = tp->autoneg;
++        else if ((supported & SUPPORTED_Autoneg) && (bmcr & BMCR_ANENABLE))
+                 autoneg = AUTONEG_ENABLE;
+         else
+                 autoneg = AUTONEG_DISABLE;
+@@ -6654,20 +6682,26 @@
+                                   struct ethtool_pauseparam *pause)
+ {
+         struct rtl8127_private *tp = netdev_priv(dev);
++        enum rtl8127_fc_mode oldfc = tp->fcpause;
+         enum rtl8127_fc_mode newfc;
++        int err;
+ 
+-        if (pause->tx_pause || pause->rx_pause)
+-                newfc = rtl8127_fc_full;
+-        else
+-                newfc = rtl8127_fc_none;
+-
+-        if (tp->fcpause != newfc) {
+-                tp->fcpause = newfc;
+-
+-                rtl8127_set_speed(dev, tp->autoneg, tp->speed, tp->duplex, tp->advertising);
+-        }
++        /* Both PHY paths only implement symmetric pause or no pause. */
++        if (!!pause->tx_pause != !!pause->rx_pause ||
++            pause->autoneg != tp->autoneg)
++                return -EOPNOTSUPP;
++        newfc = pause->rx_pause ? rtl8127_fc_full : rtl8127_fc_none;
++        if (oldfc == newfc)
++                return 0;
++        if (tp->resume_not_chg_speed)
++                return -EBUSY;
+ 
+-        return 0;
++        tp->fcpause = newfc;
++        err = rtl8127_set_speed(dev, tp->autoneg, tp->speed,
++                                tp->duplex, tp->advertising);
++        if (err)
++                tp->fcpause = oldfc;
++        return err;
+ }
+ 
+ static u32
+@@ -6795,6 +6829,8 @@
  {
          struct rtl8127_private *tp = netdev_priv(dev);
          u32 new_rx_count, new_tx_count;
@@ -421,23 +912,20 @@
          int rc = 0;
  
          if ((ring->rx_mini_pending) || (ring->rx_jumbo_pending))
-@@ -6812,15 +6838,21 @@
+@@ -6812,15 +6848,21 @@
                  return 0;
          }
  
-+        if (netif_running(dev))
-+                rtl8127_close(dev);
-+
-+        rtl8127_set_ring_size(tp, new_rx_count, new_tx_count);
-+
-         if (netif_running(dev)) {
+-        if (netif_running(dev)) {
 -                rtl8127_wait_for_quiescence(dev);
--                rtl8127_close(dev);
++        if (netif_running(dev))
+                 rtl8127_close(dev);
 -        }
--
--        rtl8127_set_ring_size(tp, new_rx_count, new_tx_count);
--
+ 
+         rtl8127_set_ring_size(tp, new_rx_count, new_tx_count);
+ 
 -        if (netif_running(dev))
++        if (netif_running(dev)) {
                  rc = rtl8127_open(dev);
 +                if (rc) {
 +                        rtl8127_set_ring_size(tp, old_rx, old_tx);
@@ -450,7 +938,16 @@
  
          return rc;
  }
-@@ -13852,7 +13884,9 @@
+@@ -7304,7 +7346,7 @@
+         edata->tx_lpi_enabled = edata->eee_enabled;
+         edata->tx_lpi_timer = tx_lpi_timer;
+         linkmode_and(common, edata->advertised, edata->lp_advertised);
+-        edata->eee_active = !linkmode_empty(common);
++        edata->eee_active = edata->eee_enabled && !linkmode_empty(common);
+ 
+         return 0;
+ }
+@@ -13852,7 +13894,9 @@
          struct rtl8127_private *tp = netdev_priv(dev);
          void __iomem *ioaddr = tp->mmio_addr;
  
@@ -461,7 +958,7 @@
          tp->wol_enabled = WOL_DISABLED;
  
          if (!tp->DASH)
-@@ -15266,10 +15300,11 @@
+@@ -15266,10 +15310,11 @@
                  printk(KERN_ERR "%s: esd_flag = 0x%04x\n.\n", dev->name, tp->esd_flag);
                  netif_carrier_off(dev);
                  netif_tx_disable(dev);
@@ -475,7 +972,7 @@
                  rtl8127_up(dev);
                  rtl8127_enable_hw_linkchg_interrupt(tp);
                  rtl8127_set_speed(dev, tp->autoneg, tp->speed, tp->duplex, tp->advertising);
-@@ -15284,6 +15319,7 @@
+@@ -15284,6 +15329,7 @@
  {
          unsigned long flags;
          u32 currCap;
@@ -483,26 +980,42 @@
  
          /* SFP is disconnected */
          if (!rtl8127_sds_sfp_connected_8127(tp)) {
-@@ -15295,7 +15331,17 @@
+@@ -15295,22 +15341,23 @@
                  return;
  
          r8127_spin_lock(&tp->phy_lock, flags);
 -        currCap = rtl8127_sds_If_i2c_is_10g_sfp_cap(tp) ? SPEED_10000 : SPEED_1000;
-+        /* Holloway, 2026-12-31: retry on the next poll after a read timeout. */
-+        if (tp->autoneg == AUTONEG_ENABLE) {
-+                result = rtl8127_sds_If_i2c_is_10g_sfp_cap(tp);
-+                if (result < 0) {
-+                        r8127_spin_unlock(&tp->phy_lock, flags);
-+                        return;
-+                }
-+                currCap = result ? SPEED_10000 : SPEED_1000;
-+        } else {
-+                currCap = tp->speed;
-+        }
-         currCap = min(currCap, tp->speed);
+-        currCap = min(currCap, tp->speed);
++        result = rtl8127_sfp_target_speed(tp);
++        if (result < 0)
++                goto out;
++        currCap = result;
          if (tp->HwSerDesSfpCap != currCap) {
-                 _rtl8127_set_sds_phy_caps_8127(tp, currCap);
-@@ -15439,9 +15485,13 @@
+-                _rtl8127_set_sds_phy_caps_8127(tp, currCap);
+-
++                if (_rtl8127_set_sds_phy_caps_8127(tp, currCap))
++                        goto out;
+ #ifdef ENABLE_MDIO_SUPPORT
+-                if (rtl8127_mdio_set_sds_speed(tp, currCap) < 0)
+-                        pr_err(KBUILD_MODNAME "Failed to set mdio serdes speed\n");
++                if (rtl8127_mdio_set_sds_speed(tp, currCap) < 0) {
++                        tp->HwSerDesSfpCap = SPEED_UNKNOWN;
++                        goto out;
++                }
+ #endif
+         }
+-
+-        r8127_spin_unlock(&tp->phy_lock, flags);
+-
+         tp->sds_sfp_connected = true;
+-
+-        return;
++out:
++        r8127_spin_unlock(&tp->phy_lock, flags);
+ }
+ 
+ /*
+@@ -15439,9 +15486,13 @@
  #if defined(RTL_USE_NEW_INTR_API)
          if ((nvecs = pci_alloc_irq_vectors(pdev, tp->min_irq_nvecs, tp->min_irq_nvecs, PCI_IRQ_MSIX)) > 0)
                  msi |= RTL_FEATURE_MSIX;
@@ -519,7 +1032,7 @@
  #elif LINUX_VERSION_CODE > KERNEL_VERSION(2,6,13)
          if ((nvecs = rtl8127_enable_msix(tp)) > 0)
                  msi |= RTL_FEATURE_MSIX;
-@@ -15608,8 +15658,9 @@
+@@ -15608,8 +15659,9 @@
          for (i = 0; i < tp->num_tx_rings; i++)
                  rtl8127_tx_interrupt(&tp->tx_ring[i], budget);
  
@@ -531,7 +1044,7 @@
  
          work_done = min(work_done, work_to_do);
  
-@@ -15686,19 +15737,10 @@
+@@ -15686,19 +15738,10 @@
          unsigned int work_to_do = RTL_NAPI_QUOTA(budget, dev);
          const int message_id = r8127napi->index;
  
@@ -555,7 +1068,7 @@
  }
  
  static int rtl8127_poll_msix_rx(napi_ptr napi, napi_budget budget)
-@@ -15710,7 +15752,7 @@
+@@ -15710,7 +15753,7 @@
          unsigned int work_done = 0;
          const int message_id = r8127napi->index;
  
@@ -564,7 +1077,7 @@
                  work_done += rtl8127_rx_interrupt(dev, tp, &tp->rx_ring[message_id], budget);
  
          RTL_NAPI_QUOTA_UPDATE(dev, work_done, budget);
-@@ -15741,6 +15783,10 @@
+@@ -15741,6 +15784,10 @@
  #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
          int i;
  
@@ -575,7 +1088,7 @@
          for (i = 0; i < tp->irq_nvecs; i++)
                  RTL_NAPI_ENABLE(tp->dev, &tp->r8127napi[i].napi);
  #endif
-@@ -15751,6 +15797,10 @@
+@@ -15751,6 +15798,10 @@
  #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
          int i;
  
@@ -586,7 +1099,7 @@
          for (i = 0; i < tp->irq_nvecs; i++)
                  RTL_NAPI_DISABLE(tp->dev, &tp->r8127napi[i].napi);
  #endif
-@@ -15860,8 +15910,11 @@
+@@ -15860,8 +15911,11 @@
  #if LINUX_VERSION_CODE >= KERNEL_VERSION(5,11,0)
          dev->tstats = devm_netdev_alloc_pcpu_stats(&pdev->dev,
                          struct pcpu_sw_netstats);
@@ -599,7 +1112,7 @@
  #endif //LINUX_VERSION_CODE >= KERNEL_VERSION(5,11,0)
  
          rc = rtl8127_try_msi(tp);
-@@ -16042,6 +16095,7 @@
+@@ -16042,6 +16096,7 @@
          rtl8127_disable_msi(pdev, tp);
  
  err_out_1:
@@ -607,7 +1120,7 @@
          rtl8127_release_board(pdev, dev);
  
          goto out;
-@@ -16089,13 +16143,11 @@
+@@ -16089,13 +16144,11 @@
                  tp->tally_vaddr = NULL;
          }
  
@@ -622,7 +1135,7 @@
  }
  
  #ifdef ENABLE_PAGE_REUSE
-@@ -16384,9 +16436,13 @@
+@@ -16384,9 +16437,13 @@
                  goto err_free_all_allocated_mem;
  
          retval = rtl8127_alloc_irq(tp);
@@ -631,14 +1144,13 @@
 +                /* Ring setup has already mapped all receive buffers. */
 +                rtl8127_rx_clear(tp);
                  goto err_free_all_allocated_mem;
--
 +        }
-+
+ 
 +        clear_bit(R8127_FLAG_RING_RETRY, tp->task_flags);
          if (netif_msg_probe(tp)) {
                  printk(KERN_INFO "%s: 0x%lx, "
                         "%2.2x:%2.2x:%2.2x:%2.2x:%2.2x:%2.2x, "
-@@ -16937,6 +16993,8 @@
+@@ -16937,6 +16994,8 @@
  {
          struct rtl8127_private *tp = netdev_priv(dev);
          int ret = 0;
@@ -647,7 +1159,7 @@
          unsigned int link_status;
  
  #if LINUX_VERSION_CODE < KERNEL_VERSION(4,10,0)
-@@ -16958,13 +17016,18 @@
+@@ -16958,13 +17017,18 @@
          rtl8127_set_rxbufsize(tp, dev);
  
          ret = rtl8127_init_ring(dev);
@@ -672,7 +1184,7 @@
  
          link_status = tp->link_ok(dev);
  #ifdef ENABLE_MDIO_SUPPORT
-@@ -17148,12 +17211,16 @@
+@@ -17148,12 +17212,16 @@
                  int ret, i = cur % ring->num_rx_desc;
  
                  rxb = &ring->rx_buffer[i];
@@ -695,7 +1207,7 @@
  
                  dma_sync_single_range_for_device(tp_to_dev(tp),
                                                   rxb->dma,
-@@ -17717,20 +17784,6 @@
+@@ -17717,20 +17785,6 @@
          rtl8127_wait_for_irq_complete(tp);
  }
  
@@ -716,7 +1228,7 @@
  
  #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,20)
  static void rtl8127_reset_task(void *_data)
-@@ -17744,7 +17797,7 @@
+@@ -17744,7 +17798,7 @@
                  container_of(work, struct rtl8127_private, reset_task.work);
          struct net_device *dev = tp->dev;
  #endif
@@ -725,7 +1237,7 @@
  
          rtnl_lock();
  
-@@ -17753,7 +17806,8 @@
+@@ -17753,7 +17807,8 @@
              !test_and_clear_bit(R8127_FLAG_TASK_RESET_PENDING, tp->task_flags))
                  goto out_unlock;
  
@@ -735,7 +1247,7 @@
  
          netif_carrier_off(dev);
          netif_tx_disable(dev);
-@@ -17762,32 +17816,18 @@
+@@ -17762,33 +17817,19 @@
  
          rtl8127_tx_clear(tp);
  
@@ -756,8 +1268,6 @@
 -                        desc = rtl8127_get_rxdesc(tp, ring->RxDescArray, entry);
 -                        rtl8127_mark_to_asic(tp, desc, tp->rx_buf_sz);
 -                }
--        }
--
 +        retry = test_bit(R8127_FLAG_RING_RETRY, tp->task_flags);
 +        if (!rtl8127_restart_ring(dev))
 +                goto out_unlock;
@@ -765,21 +1275,22 @@
 +                rtl8127_up(dev);
 +                tp->esd_flag = 0;
 +                tp->resume_not_chg_speed = 0;
-+        }
+         }
+-
  #ifdef ENABLE_PTP_SUPPORT
 -        rtl8127_ptp_reset(tp);
--#endif
--
++        if (tp->EnablePtp)
++                rtl8127_ptp_reset(tp);
+ #endif
+ 
 -#ifdef CONFIG_R8127_NAPI
 -        rtl8127_enable_napi(tp);
 -#endif //CONFIG_R8127_NAPI
-+        if (tp->EnablePtp)
-+                rtl8127_ptp_reset(tp);
-+#endif
- 
+-
          if (tp->resume_not_chg_speed) {
                  _rtl8127_check_link_status(dev, R8127_LINK_STATE_UNKNOWN);
-@@ -17797,6 +17837,7 @@
+ 
+@@ -17797,6 +17838,7 @@
                  rtl8127_enable_hw_linkchg_interrupt(tp);
  
                  rtl8127_set_speed(dev, tp->autoneg, tp->speed, tp->duplex, tp->advertising);
@@ -787,7 +1298,7 @@
          }
  
  out_unlock:
-@@ -17822,7 +17863,8 @@
+@@ -17822,7 +17864,8 @@
              !test_and_clear_bit(R8127_FLAG_TASK_ESD_CHECK_PENDING, tp->task_flags))
                  goto out_unlock;
  
@@ -797,7 +1308,7 @@
  
          rtl8127_schedule_esd_work(tp);
  
-@@ -17849,7 +17891,8 @@
+@@ -17849,7 +17892,8 @@
              !test_and_clear_bit(R8127_FLAG_TASK_LINKCHG_CHECK_PENDING, tp->task_flags))
                  goto out_unlock;
  
@@ -807,7 +1318,7 @@
  
  out_unlock:
          rtnl_unlock();
-@@ -17901,7 +17944,8 @@
+@@ -17901,7 +17945,8 @@
              !test_and_clear_bit(R8127_FLAG_TASK_SDS_SFP_CAP_PENDING, tp->task_flags))
                  goto out_unlock;
  
@@ -817,7 +1328,7 @@
  
          _rtl8127_schedule_sds_sfp_cap_work(tp);
  
-@@ -19145,8 +19189,10 @@
+@@ -19145,8 +19190,10 @@
                                                tp->rx_buf_sz,
                                                DMA_FROM_DEVICE);
  
@@ -830,7 +1341,7 @@
  #else //ENABLE_PAGE_REUSE
                  skb = RTL_ALLOC_SKB_INTR(&tp->r8127napi[ring->index].napi, pkt_size + R8127_RX_ALIGN);
                  if (!skb) {
-@@ -19205,8 +19251,14 @@
+@@ -19205,8 +19252,14 @@
  #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,30)
                  skb_record_rx_queue(skb, ring_index);
  #endif
@@ -846,7 +1357,7 @@
  
  #if LINUX_VERSION_CODE < KERNEL_VERSION(4,11,0)
                  dev->last_rx = jiffies;
-@@ -19219,6 +19271,25 @@
+@@ -19219,6 +19272,25 @@
  #endif
  
  release_descriptor:
@@ -872,7 +1383,7 @@
                  switch (tp->InitRxDescType) {
                  case RX_DESC_RING_TYPE_3:
                  case RX_DESC_RING_TYPE_4:
-@@ -19228,6 +19299,7 @@
+@@ -19228,6 +19300,7 @@
                          break;
                  }
                  rtl8127_mark_to_asic(tp, desc, tp->rx_buf_sz);
@@ -880,7 +1391,7 @@
                  continue;
  drop_packet:
                  RTLDEV->stats.rx_dropped++;
-@@ -19247,18 +19319,13 @@
+@@ -19247,18 +19320,13 @@
          RTLDEV->stats.rx_packets += total_rx_packets;
          RTLDEV->stats.multicast += total_rx_multicast_packets;
  
@@ -904,7 +1415,7 @@
  }
  
  static bool
-@@ -19585,6 +19652,7 @@
+@@ -19585,6 +19653,7 @@
          netif_tx_disable(dev);
  
          netif_device_detach(dev);
@@ -912,7 +1423,7 @@
  
  #ifdef ENABLE_PTP_SUPPORT
          rtl8127_ptp_suspend(tp);
-@@ -19643,19 +19711,18 @@
+@@ -19643,19 +19712,18 @@
          u32 pci_pm_state = PCI_D0;
  #endif
          unsigned long flags;
@@ -920,25 +1431,24 @@
 +        int err;
  
          rtnl_lock();
--
+ 
 -        clear_bit(R8127_FLAG_SUSPEND, tp->task_flags);
 -
 -        tp->dash_event_flags = 0;
- 
+-
          err = pci_enable_device(pdev);
          if (err) {
                  dev_err(&pdev->dev, "Cannot enable PCI device from suspend\n");
 -                goto out_unlock;
--        }
 +                rtnl_unlock();
 +                return err;
-+        }
+         }
 +        clear_bit(R8127_FLAG_SUSPEND, tp->task_flags);
 +        tp->dash_event_flags = 0;
  #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,10)
          pci_restore_state(pdev, &pci_pm_state);
  #else
-@@ -19684,7 +19751,8 @@
+@@ -19684,7 +19752,8 @@
  
          rtl8127_exit_oob(dev);
  

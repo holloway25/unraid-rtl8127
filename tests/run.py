@@ -25,23 +25,31 @@ with tempfile.TemporaryDirectory() as td:
                 if path.name=='unraid-rtl8127': subprocess.run(['bash','-n',path],check=True)
         else: subprocess.run(['bash','-n'],input=f.findtext('INLINE').encode(),check=True)
     remote=json.loads((a.dist/'catalog.json').read_bytes())
-    assert json.loads((d/'seed.json').read_bytes())['records']==remote['records']
+    seed=json.loads((d/'seed.json').read_bytes())
+    assert seed['records']==remote['records']
     signed=json.loads(base64.b64decode(remote['plugin']['body'],validate=True))
     assert signed['version']==xml.attrib['version']
     assert signed['sha256']==package.sha((a.dist/'unraid-rtl8127.plg').read_bytes())
     # The shared driver must retain the ATF fibre and SFP+ code in every shipped module.
     required={'rtl8127_check_fiber_mode_support','rtl8127_sds_sfp_connected_8127',
               'rtl8127_sds_If_i2c_is_10g_sfp_cap','rtl8127_read_sfp_module_eeprom'}
-    for record in remote['records']:
+    entries=[('Standard',None,record) for record in remote['records']]
+    entries.extend(('Experimental',image,record) for image,record in seed['experimental'].items())
+    for variant,image,record in entries:
         m=json.loads(base64.b64decode(record['body'],validate=True))
+        if image is not None:
+            assert m['image']==image and m['format']==2 and m['revision']==package.EXPERIMENTAL_REVISION
+        else:
+            assert m['format']==1
         ko=d/'r8127.ko'
         ko.write_bytes(lzma.decompress(base64.b64decode(m['xz'],validate=True)))
         assert package.sha(ko.read_bytes())==m['sha256']
         lines=subprocess.check_output(['nm','--defined-only',ko],text=True).splitlines()
         present={line.split()[-1] for line in lines if len(line.split())==3 and line.split()[1] in ('t','T')}
-        missing=required-present
+        expected=required | ({'rtl8127_sfp_target_speed'} if image is not None else set())
+        missing=expected-present
         if missing: raise ValueError('Review SFP+ code for '+m['kernel']+': '+str(sorted(missing)))
-        print('PASS',m['kernel'],'contains fibre detection, SFP presence, EEPROM and 10G capability code',flush=True)
+        print('PASS',variant,m['kernel'],'contains fibre detection, SFP presence, EEPROM and 10G capability code',flush=True)
     (d/'remote.json').write_bytes(package.compact(remote))
     remote['plugin']=package.signed(dict(name='unraid-rtl8127',version='2099.01.01',sha256=package.sha(b'future')),a.key)
     (d/'future.json').write_bytes(package.compact(remote))
