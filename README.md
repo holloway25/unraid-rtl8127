@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.02d** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.02e** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -19,6 +19,13 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 | 7.4.2-rc.1 | 6.18.68-Unraid | 11.017.02-NAPI-DASH | 70,920 bytes |
 | 7.4.2-rc.2 | 6.18.71-Unraid | 11.017.02-NAPI-DASH | 70,828 bytes |
 
+## Checking drivers and status
+
+- **Check for drivers** checks the online catalog and stages signed Standard driver packages. It reports how many packages were added or repaired, or shows an error. It leaves the running driver and plugin version alone.
+- **Reload status** rereads local adapter and boot information, including the next boot image. It works offline and leaves the last online check unchanged.
+
+Both actions show progress and a timestamped result. **Last driver check** records the latest manual or scheduled catalog check, including failures. If a restart is required, the status details show it separately.
+
 ## Automatic plugin updates
 
 **If Settings reloads without saving on an older version**, use Unraid's **Plugins → Check for Updates** to update the plugin to 2027.01.02d or later. Reopen Settings before trying again. Check the displayed preference after saving.
@@ -33,7 +40,7 @@ In **Settings → Realtek RTL8127 Driver**, the **Automatic plugin updates** swi
 
 **Standard** is the default and uses the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
-**Upgrading from 2027.01.02c?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
+**Upgrading from 2027.01.02d?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
 
 **Upgrading from Experimental revision 3?** Revision 4 changes the Experimental package hash. The next normal boot uses Standard. Verify the link, confirm Standard if needed and select revision 4 explicitly. An existing choice only persists for the same adapter address, boot image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
 
@@ -152,7 +159,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02d --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02e --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 python3 tests/variants.py --key "$BENCH_KEY"
 for mode in mixed standard; do

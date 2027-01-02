@@ -37,9 +37,8 @@ def manifest_bytes(seed,pub,version):
     php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
     xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='Holloway25',version=version,
                    icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    changes=('Fix Settings actions that reloaded without saving after Unraid validated the form. '
-             'The automatic plugin update switch now saves both On and Off. '
-             'Existing preferences and all eight driver files are unchanged.')
+    changes=('Check for drivers and Reload status now show progress, a timestamp and the result. '
+             'The Settings heading is shorter. Driver files and update preferences are unchanged.')
     ET.SubElement(xml,'CHANGES').text=changes
     def file(name,data,mode='0644'):
         f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)

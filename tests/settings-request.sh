@@ -56,6 +56,43 @@ for state in "$other" "$start"; do
   request ''
   verify "$state"
 done
+# Start offline. A status reload must neither call the catalog nor rewrite its result.
+post='csrf_token=fixture&rtl_csrf_token=fixture&rtl_action='
+refresh=/run/unraid-rtl8127/refresh
+cp "$refresh" /tmp/before-refresh
+request "$post"reload
+grep -Eq 'Local status reloaded. No online check was run. · [0-9]{2}:[0-9]{2}:[0-9]{2} UTC' "$output"
+grep -q 'Last driver check .*Refresh failed' "$output"
+cmp "$refresh" /tmp/before-refresh
+request "$post"refresh
+grep -q 'data-state="error"' "$output"
+grep -q 'Driver check failed.' "$output"
+if grep -q 'Driver check completed.' "$output"; then exit 1; fi
+
+# Supply the signed test catalog, then exercise unchanged, single and multiple repairs.
+cp /tmp/fixture-curl /usr/bin/curl
+request "$post"refresh
+grep -q 'data-state="done"' "$output"
+grep -Eq 'Driver check completed. No new or repaired Standard driver packages. · [0-9]{2}:[0-9]{2}:[0-9]{2} UTC' "$output"
+files=(/boot/config/plugins/unraid-rtl8127/cache/*/?????????.json)
+test ${#files[@]} -ge 2
+cp "$refresh" /tmp/before-refresh
+mv "${files[0]}" /tmp/first-package
+request "$post"reload
+test ! -e "${files[0]}"
+cmp "$refresh" /tmp/before-refresh
+request "$post"refresh
+grep -q '1 Standard driver package added or repaired.' "$output"
+cmp "${files[0]}" /tmp/first-package
+mv "${files[0]}" /tmp/first-package
+mv "${files[1]}" /tmp/second-package
+request "$post"refresh
+grep -q '2 Standard driver packages added or repaired.' "$output"
+cmp "${files[0]}" /tmp/first-package
+cmp "${files[1]}" /tmp/second-package
+verify "$start"
+mv /usr/bin/curl /tmp/fixture-curl
+echo "PASS Settings distinguishes offline reload, failed check, no changes and one or two verified repairs"
 test ! -e /boot/config/udev/59-unraid-rtl8127.rules
 : > state/var.ini
 echo "PASS Unraid CGI and Settings template saved both switch positions across reloads and rejected missing or stale native and plugin tokens"

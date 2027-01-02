@@ -285,7 +285,7 @@ class Driver {
             catch (\Throwable $ignored) { error_log('RTL8127 restart notification failed'); }
         }
     }
-    function refresh(): string {
+    function refresh(?int &$staged=null): string {
         // Local cleanup must also run when the network is unavailable.
         try {
             $this->storage();
@@ -306,11 +306,12 @@ class Driver {
                 if (!$good) continue;
                 if ($this->needsRepair($id,$good)) $msg.=". ".$this->repairHint($id,$good);
             }
+            $staged=$n;
             return $json;
         } catch (\Throwable $e) {
             $msg='Refresh failed. '.$e->getMessage();
             throw $e;
-        } finally { save($this->run.'/refresh',gmdate('Y-m-d H:i').' UTC - '.$msg); }
+        } finally { save($this->run.'/refresh',gmdate('Y-m-d H:i:s').' UTC - '.$msg); }
     }
     function autoPlugin(bool $enabled): void {
         if ($enabled) $this->storage();
@@ -1003,7 +1004,10 @@ class Driver {
             $lines[]='Restart required to activate Realtek RTL8127 '.$pending['driver'].' (revision '.$pending['revision'].').';
             if (is_file($this->run.'/notification-error')) $lines[]=read($this->run.'/notification-error');
         }
-        foreach (['error','refresh','plugin-update','fallback'] as $f) if (is_file($this->run.'/'.$f)) $lines[]=ucfirst($f).'  '.read($this->run.'/'.$f);
+        foreach (['error','refresh','plugin-update','fallback'] as $f) {
+            if (is_file($this->run.'/'.$f))
+                $lines[]=($f==='refresh'?'Last driver check':ucfirst($f)).'  '.read($this->run.'/'.$f);
+        }
         $lines[]='Cached kernel images  '.count(glob($this->base.'/cache/*',GLOB_ONLYDIR)?:[]);
         return implode("\n",$lines)."\n";
     }

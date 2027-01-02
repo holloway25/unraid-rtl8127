@@ -1,4 +1,13 @@
-# Release review for 2027.01.02d
+# Release review for 2027.01.02e
+
+The Settings page now displays progress and a timestamped result beside the driver check and status reload buttons. The online check reports the number of signed Standard packages staged during that request. Reloading status reads local data and preserves the last catalog result. The heading omits the author credit. Installed Plugins still displays Holloway25.
+
+- Sixteen cases through the Unraid Settings template covered offline reload, failed downloads, an unchanged catalog and repair of one and two packages. The test checked that local reload left the missing file and the last check record unchanged, then confirmed the online check restored the exact signed files.
+- All 20 isolated installation and refresh scenarios, 419 combined checks, 258 mixed checks, 261 Standard-only checks, 28 discovery tests and six release rejection tests passed.
+
+All eight signed driver records match 2027.01.02d. Physical RTL8127ATF SFP+ and multi-VLAN testing remain pending.
+
+## Release review for 2027.01.02d
 
 Reproduced the failed switch on 2027.01.02c with the Unraid 7.4.1 Settings template. Unraid validated and removed the native form token before the page ran. The plugin then rejected a valid submission. This affected the shared form for other Settings actions as well. The earlier browser and PHP tests missed the processing step between form submission and rendering.
 

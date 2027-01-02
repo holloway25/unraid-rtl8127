@@ -9,6 +9,8 @@ require_once '/usr/local/emhttp/plugins/unraid-rtl8127/driver.php';
 $rtl = new \RTL8127\Driver();
 $escape8127 = static fn($s) => htmlspecialchars((string)$s, ENT_QUOTES|ENT_SUBSTITUTE, 'UTF-8');
 $rtlNotice = '';
+$rtlFailed=false;
+$rtlReload=false;
 $rtlAutoRequest=null;
 $rtlToken = $var['csrf_token'] ?? '';
 try {
@@ -18,7 +20,7 @@ try {
         $rtlSubmitted=$_POST['rtl_csrf_token']??null;
         \RTL8127\check(is_string($rtlToken) && $rtlToken!=='' && is_string($rtlSubmitted) &&
                        hash_equals($rtlToken,$rtlSubmitted),'Reload the page to renew the session');
-        $rtlLock=$rtl->lock();
+        if ($_POST['rtl_action']!=='reload') $rtlLock=$rtl->lock();
         switch ($_POST['rtl_action']) {
             case 'standard':
                 $rtl->standard();
@@ -37,7 +39,17 @@ try {
                     'keep'=>'Experimental confirmed for this image.',
                 };
                 break;
-            case 'refresh': $rtl->refresh(); $rtlNotice='Driver check completed.'; break;
+            case 'reload':
+                $rtlReload=true;
+                break;
+            case 'refresh':
+                $rtl->refresh($rtlStaged);
+                $rtlNotice='Driver check completed. '.match ($rtlStaged) {
+                    0=>'No new or repaired Standard driver packages.',
+                    1=>'1 Standard driver package added or repaired.',
+                    default=>"$rtlStaged Standard driver packages added or repaired.",
+                };
+                break;
             case 'enable':
                 \RTL8127\check(($_POST['bench']??'')==='yes','Confirm access to a separate recovery console first');
                 $rtl->configure($_POST['slot']??'');
@@ -53,10 +65,23 @@ try {
             default: throw new \InvalidArgumentException('Unknown action');
         }
     }
-} catch (\Throwable $err) { $rtlNotice=$err->getMessage(); }
+} catch (\Throwable $err) {
+    $rtlFailed=true;
+    $rtlNotice=match ($_POST['rtl_action']??'') {
+        'refresh'=>'Driver check failed. ',
+        'reload'=>'Status reload failed. ',
+        default=>'',
+    }.$err->getMessage();
+}
 finally { if (isset($rtlLock) && is_resource($rtlLock)) fclose($rtlLock); }
-try { $rtlText=$rtl->status($rtlCanRetry); }
-catch (\Throwable $err) { $rtlText='Cannot verify status. '.$err->getMessage(); $rtlCanRetry=false; }
+try {
+    $rtlText=$rtl->status($rtlCanRetry);
+    if ($rtlReload) $rtlNotice='Local status reloaded. No online check was run.';
+} catch (\Throwable $err) {
+    $rtlText='Cannot verify status. '.$err->getMessage();
+    $rtlCanRetry=false;
+    if ($rtlReload) { $rtlFailed=true; $rtlNotice='Status reload failed. '.$err->getMessage(); }
+}
 $rtlAuto=null;
 $rtlAutoError='';
 try {
@@ -88,18 +113,57 @@ try {
 } catch (\Throwable $err) { $rtlChoiceError=$err->getMessage(); }
 ?>
 <div style="max-width:860px;padding:1em">
-<h2>Realtek RTL8127ATF SFP+ · <?=$escape8127(\RTL8127\VERSION)?> <small>by Holloway25</small></h2>
+<h2>Realtek RTL8127ATF SFP+ · <?=$escape8127(\RTL8127\VERSION)?></h2>
 <p>The shared driver also supports copper cards. Verify the selected PCI address against the physical adapter.</p>
-<p>Driver packages are checked every six hours. Unraid will notify you when a restart is needed to activate an updated driver. The plugin never restarts the server. Reload status after staging an OS update to check the next boot image.</p>
-<?php if ($rtlNotice!==''): ?>
-<p role="status"><strong><?=$escape8127($rtlNotice)?></strong></p>
-<?php endif; ?>
-<pre style="white-space:pre-wrap;overflow-wrap:anywhere"><?=$escape8127($rtlText)?></pre>
-<form method="post">
+<p>Standard drivers are checked online every six hours. Unraid will notify you if a restart is needed. The plugin never restarts the server.</p>
+<form method="post" id="rtl8127-settings">
 <input type="hidden" name="csrf_token" value="<?=$escape8127($rtlToken)?>">
 <input type="hidden" name="rtl_csrf_token" value="<?=$escape8127($rtlToken)?>">
-<button type="submit" name="rtl_action" value="refresh">Check for drivers</button>
-<button type="button" onclick="location.assign(location.pathname)">Reload status</button>
+<style>
+#rtl8127-actions {display:flex;align-items:center;flex-wrap:wrap;gap:.65em}
+#rtl8127-result {display:flex;align-items:center;gap:.7em;padding:.75em 1em;margin:1em 0;
+  border-left:4px solid currentColor;background:rgba(128,128,128,.09);overflow-wrap:anywhere}
+#rtl8127-result[data-state="done"] {border-color:#11966a}
+#rtl8127-result[data-state="error"] {border-color:#da493b}
+#rtl8127-result[data-state="busy"] {border-color:#e88112}
+#rtl8127-result[data-state="busy"]::before {content:"";flex:none;width:1em;height:1em;border:2px solid currentColor;
+  border-right-color:transparent;border-radius:50%;animation:rtl8127-spin 1s linear infinite}
+@keyframes rtl8127-spin {to {transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce) {#rtl8127-result[data-state="busy"]::before {animation:none}}
+</style>
+<div id="rtl8127-actions">
+<button type="submit" name="rtl_action" value="refresh" data-progress="Checking GitHub for Standard drivers…">Check for drivers</button>
+<button type="submit" name="rtl_action" value="reload" data-progress="Reading local driver and boot status…">Reload status</button>
+</div>
+<div id="rtl8127-result" role="<?=$rtlFailed?'alert':'status'?>" aria-atomic="true"
+     data-state="<?=$rtlFailed?'error':($rtlNotice!==''?'done':'idle')?>">
+<?php if ($rtlNotice!==''): ?>
+<strong><?=$escape8127($rtlNotice)?> · <?=gmdate('H:i:s')?> UTC</strong>
+<?php else: ?>
+<span><b>Check for drivers</b> downloads new or missing Standard packages. <b>Reload status</b> checks this server and its boot images offline.</span>
+<?php endif; ?>
+</div>
+<script>
+(function () {
+    const form = document.getElementById('rtl8127-settings');
+    const result = document.getElementById('rtl8127-result');
+    const original = result.cloneNode(true);
+    form.addEventListener('submit', function (event) {
+        const message = event.submitter && event.submitter.dataset.progress;
+        if (!message || event.defaultPrevented) return;
+        result.dataset.state = 'busy';
+        result.setAttribute('role', 'status');
+        result.textContent = message;
+    });
+    window.addEventListener('pageshow', function (event) {
+        if (!event.persisted) return;
+        result.dataset.state = original.dataset.state;
+        result.setAttribute('role', original.getAttribute('role'));
+        result.replaceChildren(...original.cloneNode(true).childNodes);
+    });
+})();
+</script>
+<pre style="white-space:pre-wrap;overflow-wrap:anywhere"><?=$escape8127($rtlText)?></pre>
 <h3>Plugin updates</h3>
 <style>
 #rtl8127-auto {display:inline-flex;align-items:center;gap:.65em;padding:.5em .75em;min-height:2.5em;
