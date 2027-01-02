@@ -67,6 +67,10 @@ jobs:
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$key"
           python3 tools/package.py --experimental --key "$key" --version "$(date -u +%Y.%m.%d)"
           python3 tests/run.py --images build --key "$key" | tee dist/tests.log
+          python3 tests/variants.py --key "$key"
+          for mode in mixed standard; do
+            python3 tests/run.py --images build --key "$key" --dist "build/variants/$mode" | tee "dist/$mode.log"
+          done
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
@@ -80,4 +84,6 @@ jobs:
             targets/*/*.json
             targets/*/inputs8127.sha256
             dist/tests.log
+            dist/mixed.log
+            dist/standard.log
           if-no-files-found: warn

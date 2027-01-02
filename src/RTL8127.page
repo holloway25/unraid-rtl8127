@@ -51,11 +51,13 @@ try { $rtlText=$rtl->status($rtlCanRetry); }
 catch (\Throwable $err) { $rtlText='Cannot verify status. '.$err->getMessage(); $rtlCanRetry=false; }
 $rtlSelected=is_file($rtl->base.'/selection') || is_file($rtl->run.'/cancel-pending');
 $rtlTesting=false;
+$rtlRetryPending=false;
 $rtlChoiceError='';
 try {
     \RTL8127\check($rtl->slot() && is_file($rtl->run.'/active'),'Enable and confirm Standard on a test adapter before trying Experimental.');
     $rtlActive=$rtl->active();
     $rtlTesting=isset($rtlActive[5]);
+    $rtlRetryPending=$rtl->retryHash($rtlActive[1],$rtl->state($rtlActive[1]))!==null;
     $rtl->loaderReady();
     [$rtlStandard]=$rtl->current();
     [$rtlTrial]=$rtl->experimental($rtlStandard);
@@ -103,7 +105,9 @@ try {
 <h3>Early boot selection</h3>
 <p>Use a separate test machine with console access. Hardware binding and recovery still need testing. No adapter will be changed while the server is running.</p>
 <?php if ($rtl->slot()): ?>
-<?php if (!$rtlTesting): ?>
+<?php if ($rtlRetryPending): ?>
+<p>A Standard retry is pending. Link confirmation is unavailable until the retry has been attempted or cancelled.</p>
+<?php elseif (!$rtlTesting): ?>
 <p>Confirm the working link after testing the selected adapter and management access. A change of PCI address requires fresh confirmation. An unconfirmed Standard update must boot a working fallback before any newer revision can run.</p>
 <button type="submit" name="rtl_action" value="confirm">Confirm working link</button>
 <?php if ($rtlCanRetry): ?>

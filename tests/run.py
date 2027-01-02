@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as td:
         shutil.copyfile(a.images/os/'kernel.notes',d/(os+'.notes'))
     (d/'images.json').write_bytes(package.compact(kernels))
     orig=next(m for m in (json.loads(base64.b64decode(r['body'])) for r in remote['records']) if '7.4.1' in m['releases'])
-    for file,meta in [('new',dict(orig,revision=orig['revision']+1)),('later',dict(orig,revision=orig['revision']+2)),('wrong',dict(orig,revision=orig['revision']+1,vermagic=orig['vermagic']+' wrong'))]:
+    for file,meta in [('new',dict(orig,revision=orig['revision']+1)),('later',dict(orig,revision=orig['revision']+2)),('queued',dict(orig,revision=orig['revision']+3)),('wrong',dict(orig,revision=orig['revision']+1,vermagic=orig['vermagic']+' wrong'))]:
         (d/(file+'.json')).write_bytes(package.compact({'records':[package.signed(meta,a.key)]}))
     # A separately signed, same-revision fixture with a different module hash.
     changed=dict(orig,revision=orig['revision']+2,sha256='a'*64)

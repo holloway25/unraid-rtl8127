@@ -412,14 +412,18 @@ class Driver {
     }
     function choose(string $id,?string $kernel=null,?string $build=null,bool $fallbackOnly=false): array {
         check(preg_match('/\A[a-f0-9]{64}\z/',$id),'Invalid image');
+        $state=$this->state($id);
+        $retry=$fallbackOnly ? null : $this->retryHash($id,$state);
+        return $this->chooseStandard($id,$kernel,$build,$fallbackOnly,$state,$retry);
+    }
+    private function chooseStandard(string $id,?string $kernel,?string $build,bool $fallbackOnly,
+                                    array $state,?string $retry): array {
         $files=glob($this->base.'/cache/'.$id.'/?????????.json')?:[];
         rsort($files,SORT_STRING);
-        $state=$this->state($id);
         $bad=$state['trial']??0;
         $good=$state['good']??0;
         // A newer download cannot jump the queue ahead of a recovery boot.
         $missing=isset($state['missing']);
-        $retry=$fallbackOnly ? null : $this->retryHash($id,$state);
         if ($missing || ($bad && $retry===null && !$this->recovered($id,$state))) $fallbackOnly=true;
         $reason='Waiting for driver';
         foreach ($files as $path) {
@@ -479,10 +483,13 @@ class Driver {
         return $this->root.'/sys/bus/pci/devices/'.$slot;
     }
     function kernel(): string { return php_uname('r'); }
-    function current(): array {
+    private function currentTarget(): array {
         check(php_uname('m')==='x86_64','Unsupported architecture');
         check(preg_match(OS_VERSION,read($this->root.'/etc/unraid-version')),'Requires Unraid 7.4');
-        return $this->choose(sha($this->bootImage()),$this->kernel(),buildId(read($this->root.'/sys/kernel/notes')));
+        return [sha($this->bootImage()),$this->kernel(),buildId(read($this->root.'/sys/kernel/notes'))];
+    }
+    function current(): array {
+        return $this->choose(...$this->currentTarget());
     }
     // Standard is always verified first. Experimental is tied to one known-good
     // Standard build, boot image, selected PCI function and exact trial hash.
@@ -707,28 +714,30 @@ class Driver {
         check(is_file($this->root.'/boot/config/plugins/unraid-rtl8127.plg'),'Plugin missing');
         $dev=$this->target($slot);
         check(!is_link("$dev/driver") && in_array(trim(read("$dev/driver_override")),['','(null)'],true),'Device reserved or bound');
-        [$r,$ko,$mode]=$this->bootDriver($selection,...$this->current());
-        $id=$r['image'];
+        [$id,$kernel,$build]=$this->currentTarget();
         $s=$this->state($id);
         $retry=$this->retryHash($id,$s);
+        $fallbackOnly=false;
         if ($retry!==null) {
+            // Spend the exact retry before opening *any* package. A missing
+            // fallback can make selection throw, even for a valid replacement.
             save($this->run.'/attempted','1');
-            if ($r['format']!==1 || $r['revision']!==$s['trial'] || $r['sha256']!==$retry) {
-                // Spend an unavailable retry too. Restoring that file later
-                // must not silently grant another attempt.
-                try {
-                    $this->resetRecovery($id);
-                    $this->fallbackNotice('Requested retry unavailable. Staying on the confirmed Standard fallback.');
-                } catch (\Throwable) {
-                    $this->fallbackNotice('Cannot clear pending retry. Repair boot storage before restarting.');
-                }
+            try { $this->resetRecovery($id); }
+            catch (\Throwable) {
+                $retry=null;
+                $fallbackOnly=true;
+                $this->fallbackNotice('Cannot clear pending retry. Repair boot storage before restarting.');
             }
         }
+        $standard=$this->chooseStandard($id,$kernel,$build,$fallbackOnly,$s,$retry);
+        [$r,$ko,$mode]=$this->bootDriver($selection,...$standard);
+        if ($retry!==null && $r['revision']!==$s['trial'])
+            $this->fallbackNotice('Requested retry unavailable. Staying on the confirmed Standard fallback.');
         if ($r['format']===1 && isset($s['good']) && $r['revision']>$s['good']) {
             try {
                 if (isset($s['trial']) && $r['revision']<=$s['trial'])
                     check($s['trial']===$r['revision'] && $retry===$r['sha256'],'Retry no longer authorised');
-                $this->resetRecovery($id);
+                if ($retry===null) $this->resetRecovery($id);
                 save($this->base."/cache/$id/state",json_encode(['trial'=>$r['revision']]+$s));
             } catch (\Throwable $e) {
                 $blocked=$r['revision'];
@@ -773,6 +782,7 @@ class Driver {
               $cached['kernel']===$kernel && $cached['build_id']===buildId(read($this->root.'/sys/kernel/notes')),
               'Active driver no longer matches the cached package');
         $state=$this->state($id);
+        check($this->retryHash($id,$state)===null,'A Standard retry is pending. Link confirmation is unavailable.');
         if (isset($state['missing'])) {
             check($state['good']===$rev && $this->confirmed($id,$rev,$hash) && sha($this->bootImage())===$id,
                   'Rebuild history only on the matching confirmed Standard fallback');

@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.02** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.02a** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -23,7 +23,7 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 
 **Standard** is the default and uses the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
-**Upgrading from 2027.01.01g?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
+**Upgrading from 2027.01.02?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
 
 **Upgrading from Experimental revision 3?** Revision 4 changes the Experimental package hash. The next normal boot uses Standard. Verify the link, confirm Standard if needed and select revision 4 explicitly. An existing choice only persists for the same adapter address, boot image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
 
@@ -78,7 +78,7 @@ Beta coverage was tested with simulated Next and USB Creator entries. The live f
 4. Reboot the bench machine manually. Check `lspci -nnk`, `ethtool -i <interface>`, link speed, VLANs and management access. Verify the expected interface after the second udev pass. Exercise reconnect, cold boot and sustained traffic. Only then confirm the working link. Confirmation requires the selected interface to have carrier, the expected driver binding, a matching running kernel and a verified local package. Downloads never confirm a trial.
 5. After staging a normal OS update, reload status. It rechecks the actual next image and previous image. A missing package means postpone the reboot. The status is advisory. Test deferral, offline upgrade and rollback in both directions before wider use.
 
-**Incomplete installation**. If the boot-side loader is missing on 2027.01.01g, use the native Unraid plugin updater to install 2027.01.02 while boot storage is mounted. Then disable or remove the plugin as needed. The updated installer can finish removal even if both installed loader copies are gone. Cleanup is safe to repeat. If boot storage is unavailable, restore the original device first.
+**Incomplete installation**. If the boot-side loader is missing on 2027.01.01g, use the native Unraid plugin updater to install 2027.01.02 or later while boot storage is mounted. Then disable or remove the plugin as needed. The updated installer can finish removal even if both installed loader copies are gone. Cleanup is safe to repeat. If boot storage is unavailable, restore the original device first.
 
 **Recovery** — Boot Unraid Safe Mode from the console to skip the loader. Alternatively remove only `/boot/config/plugins/unraid-rtl8127/slot` from the boot storage while offline. Disabling or removing the plugin leaves the running driver alone. Removal clears the plugin's own rule, schedule and settings page and retains its inactive driver cache. Use the stock rollback process if the OS itself must be rolled back.
 
@@ -121,7 +121,9 @@ Boot runs offline. The udev rule checks the configured PCI address, exact boot i
 
 If boot storage could not record a successful recovery, restore write access and select **Confirm working link** while the exact Standard fallback and matching boot image are still in place. This restores the recovery record without another reboot. The failed revision stays blocked. Once the confirmed fallback is running, if no newer revision is pending, check recovery access and use **Retry on next boot** or run `php /usr/local/emhttp/plugins/unraid-rtl8127/driver.php retry` on the matching running image. This leaves the confirmed fallback intact.
 
-A retry grants one attempt for the selected PCI address, boot image, failed revision and exact signed module hash. If that package is missing, damaged or changed at boot, the loader selects a verified confirmed fallback. It cannot substitute a different failed revision. When the boot device is writable, the loader consumes the request before binding. If the loader cannot clear a request it stays on the fallback. Repair storage and disable the loader to cancel a pending request before restarting.
+A retry grants one attempt for the selected PCI address, boot image, failed revision and exact signed module hash. If that package is missing, damaged or changed at boot, the loader selects a verified confirmed fallback. It cannot substitute a different failed revision. While a retry is pending, Settings hides **Confirm working link** and the backend rejects stale confirmation requests. Previewing the boot choice and staging newer packages leave the exact retry in place.
+
+On writable boot storage, the first eligible boot of the selected adapter and image consumes the retry before reading cached packages. If the working fallback is missing, repair it and boot the fallback. Use **Retry on next boot** again if another attempt is wanted. Restoring packages alone cannot revive a spent retry. Safe Mode, unrelated adapters and other boot images do not consume it. If the loader cannot clear a request it stays on the fallback. Repair storage and disable the loader to cancel a pending request before restarting.
 
 Until the first confirmation for a new image there is no earlier working revision for that image.
 
@@ -140,11 +142,17 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02 --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02a --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
+python3 tests/variants.py --key "$BENCH_KEY"
+for mode in mixed standard; do
+    python3 tests/run.py --images build --key "$BENCH_KEY" --dist "build/variants/$mode"
+done
 ```
 
-Omit both `--with-trials` and `--experimental` for a Standard-only build. Use an RSA test key outside the checkout. The workflow generates a disposable one. The kernel overlay has audited context adjustments for the pinned releases. The build derives a built-in-only export table from each shipped kernel, verifies it against System.map, runs standard modpost and checks both module builds. This method requires module versioning to be disabled and every imported symbol to be built in. Changes to those conditions require a new build review.
+The two additional fixtures use the same disposable key and Standard packages. The mixed fixture omits Experimental for 7.4.1 and keeps it on the other supported images. The Standard-only fixture omits all Experimental records. Run the variants step after a combined build.
+
+For a standalone Standard-only build, omit `--with-trials` and `--experimental` and stop after the first `tests/run.py` command. Use an RSA test key outside the checkout. The workflow generates a disposable one. The kernel overlay has audited context adjustments for the pinned releases. The build derives a built-in-only export table from each shipped kernel, verifies it against System.map, runs standard modpost and checks both module builds. This method requires module versioning to be disabled and every imported symbol to be built in. Changes to those conditions require a new build review.
 
 The optional `--lean` flag on `prepare.py` discards bulky build inputs after each build. Omit it for plugin manager integration tests. Running `discover.py` alone writes an unsigned local proposal. Adding `--stage` also writes new target pins and module files in the working copy. It leaves existing modules in place. If a new release uses a known image, its additional version is stored separately in `aliases.json` so the signed package stays identical.
 

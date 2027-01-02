@@ -58,6 +58,21 @@ $root=$argv[1];
 $d=new Sim($root);
 $lock=$d->lock();
 reject(fn()=>$d->lock(),'Concurrent write blocked');
+$experiments=obj(read($root.'/seed.json'))['experimental']??[];
+$bundle=$d->base.'/experimental.json';
+$choice=$d->base.'/selection';
+function checkCoverage(Sim $d,array $experiments): void {
+    $active=$d->active();
+    $id=$active[1];
+    if (isset($experiments[$id])) return;
+    foreach (['once','enable'] as $mode) {
+        $error='';
+        try { $d->selectExperimental($mode); } catch (\Throwable $e) { $error=$e->getMessage(); }
+        ok($error==='No Experimental build for this image' && !is_file($d->base.'/selection') &&
+           !isset($active[5]) && $active===$d->active() && $d->current()[0]['sha256']===$active[4],
+           $active[3]." Standard stays active and $mode is unavailable for this image");
+    }
+}
 $all=read($root.'/remote.json');
 $future=read($root.'/future.json');
 $catalog=obj($all);
@@ -107,6 +122,7 @@ reject(fn()=>$d->pluginUpdate($future),'Automatic plugin update requires matchin
 $d->update='future';
 ok(read($d->pluginUpdate($future))==='future','New signed plugin stages for native installation');
 $d->autoPlugin(false);
+save($bundle,json_encode($experiments));
 ok($d->stage($first)===1 && $d->slot()==='','First install leaves binding disabled');
 ok(str_contains($d->status(),'PCIe link  unavailable'),'No made-up PCIe generation without readings');
 foreach (['2.5','5.0','8.0','16.0','32.0','64.0','128.0'] as $n=>$rate) {
@@ -178,6 +194,7 @@ ok(str_contains($d->status(),'Below 10 Gb/s'),'Unexpected 1 Gb/s link visible');
 save("$dev/net/eth5/speed","10000\n");
 ok(str_contains($d->status(),'Ethernet  eth5 / 10000 Mb/s'),'Ethernet speed independent of PCIe speed');
 $d->confirm();
+checkCoverage($d,$experiments);
 ok(str_contains($d->status(),"rev $revA / confirmed"),'Working boot revision identified');
 ok($d->loaded===[['6.18.60-Unraid',$revA]],'Offline first boot selects 7.4.0');
 reject(fn()=>$d->early($slot),'Repeated udev add cannot double-load');
@@ -214,11 +231,13 @@ save("$dev/net/eth5/carrier","0");
 ok(str_contains($d->status(),'eth5 / no carrier'),'Ignore stale speed on link loss');
 reject(fn()=>$d->confirm(),'No confirmation without link');
 save("$dev/net/eth5/carrier","1");
-if (obj(read("$root/seed.json"))['experimental']??[]) {
+$id=sha("$root/boot/bzimage");
+$hasTrial=isset($experiments[$id]);
+if ($hasTrial) {
     reject(fn()=>$d->selectExperimental('enable'),'Direct activation requires confirmed Standard');
 }
 $d->confirm();
-$id=sha("$root/boot/bzimage");
+checkCoverage($d,$experiments);
 // A corrupt offline image must remain blocked without stopping scheduled updates.
 $other=$d->decode($a)['image'];
 $otherState=$d->base."/cache/$other/state";
@@ -234,11 +253,7 @@ reject(fn()=>$d->choose($other),'Damaged image remains blocked at boot');
 $d->autoPlugin(false);
 $d->reply=$all;
 save($otherState,$oldState);
-$experiments=obj(read("$root/seed.json"))['experimental']??[];
-if ($experiments) {
-    $bundle=$d->base.'/experimental.json';
-    $choice=$d->base.'/selection';
-    save($bundle,json_encode($experiments));
+if ($hasTrial) {
     $good=$d->state($id);
     $record=$experiments[$id];
     $trial=$d->decode($record,2);
@@ -640,7 +655,7 @@ foreach ([1,2] as $cycle) {
        && str_contains($d->status(),'Recovery history missing') && $d->pendingRestart()===null,
        "Missing history boot $cycle stays on the exact fallback across refresh");
 }
-if ($experiments) reject(fn()=>$d->selectExperimental('once'),'Experimental waits for history repair');
+if ($hasTrial) reject(fn()=>$d->selectExperimental('once'),'Experimental waits for history repair');
 $d->confirm();
 ok($d->state($id)===['good'=>$revB,'previous'=>0,'trial'=>$next] && $d->current()[0]['revision']===$revB,
    'Reconfirming the fallback reconstructs history with the staged replacement blocked');
@@ -702,6 +717,62 @@ $d->early($slot);
 $barrier=read($statePath);
 ok($d->active()[2]===$revB && $d->current()[0]['revision']===$revB,
    'Without retry both failed revisions remain blocked');
+$ticket=$d->base.'/recovered/'.$id;
+$fourth=dirname($path).'/'.sprintf('%09d.json',$later+1);
+foreach ([false,true] as $newer) {
+    $label=$newer?'with a newer package':'without a newer package';
+    $d->retry();
+    $saved=read($ticket);
+    if ($newer) $d->stage(read($root.'/queued.json'));
+    $d->status($canRetry);
+    ok(!$canRetry && $d->current()[0]['revision']===$later && read($ticket)===$saved,
+       "Preview leaves retry intact $label");
+    reject(fn()=>$d->confirm(),"Redundant link confirmation refused $label");
+    ok(read($ticket)===$saved && read($statePath)===$barrier && $d->current()[0]['revision']===$later,
+       "Confirmation leaves exact retry and history intact $label");
+    boot('7.4.1');
+    $d->onAdd($slot);
+    ok($d->active()[2]===$later && !is_file($ticket),"Exact authorised retry boots once $label");
+    if ($newer) unlink($fourth);
+    boot('7.4.1');
+    $d->onAdd($slot);
+    ok($d->active()[2]===$revB,"Unconfirmed retry falls back $label");
+}
+foreach ([false,true] as $both) {
+    $label=$both?'both packages absent':'only fallback absent';
+    $d->retry();
+    $saved=read($ticket);
+    boot('7.4.1');
+    save("$root/boot/unraidsafemode",'1');
+    reject(fn()=>$d->early($slot),"Safe Mode ignores a retry with $label");
+    unlink("$root/boot/unraidsafemode");
+    $d->onAdd('0000:01:00.0');
+    ok(read($ticket)===$saved && !is_file($d->run.'/attempted'),'Safe Mode and unrelated adapters preserve pending retry');
+    boot('7.4.0');
+    $d->onAdd($slot);
+    ok($d->active()[1]!==$id && read($ticket)===$saved,'Different image boots independently without spending retry');
+    boot('7.4.1');
+    unlink($path);
+    if ($both) unlink($laterPath);
+    reject(fn()=>$d->onAdd($slot),"Matching boot refuses replacement with $label");
+    ok(is_file($d->run.'/attempted') && !is_file($ticket) && read($statePath)===$barrier &&
+       !is_file($d->run.'/active'),"Selection failure spends one retry and retains the barrier with $label");
+    ok($d->restore($root.'/remote.json',$id,$revB)===1,'Restore signed working fallback after failed selection');
+    if ($both) save($laterPath,$target);
+    $d->onAdd($slot);
+    ok(!is_file($d->run.'/active') && $d->current()[0]['revision']===$revB,
+       "Repair plus repeated device event cannot restart the retry with $label");
+    boot('7.4.1');
+    $d->onAdd($slot);
+    ok($d->active()[2]===$revB && $d->current()[0]['revision']===$revB && read($statePath)===$barrier,
+       "Repaired boot stays on confirmed fallback with $label");
+    $d->retry();
+    boot('7.4.1');
+    $d->onAdd($slot);
+    ok($d->active()[2]===$later,"Renewed authorisation permits the exact replacement with $label");
+    boot('7.4.1');
+    $d->onAdd($slot);
+}
 foreach (['missing','corrupt','changed','wrong image','wrong slot','wrong hash','intact'] as $case) {
     $d->retry();
     $ticket=$d->base.'/recovered/'.$id;
@@ -737,7 +808,7 @@ foreach ([$trialPath,$laterPath] as $broken) {
     ok($d->active()[2]===$revB && $d->state($id)['trial']===$later && $d->current()[0]['revision']===$revB &&
        str_contains($d->status(),"Blocked unverifiable replacement $problem") && str_contains($d->status(),$id),
        "Damaged replacement $problem cannot prevent reconstruction or release another trial");
-    if ($experiments) {
+    if ($hasTrial) {
         $d->selectExperimental('once');
         ok(is_file($choice),'Reconstructed history permits matching Experimental on the verified link');
         $d->standard();
@@ -784,11 +855,11 @@ ok(!$d->recovered($id,$failedState),'Rejected confirmations preserve the missing
 ok(end($d->loaded)[1]===$revB,'Unconfirmed update returns to last confirmed revision');
 $d->status($canRetry);
 ok($canRetry,'Retry is available after verified fallback');
-if ($experiments) reject(fn()=>$d->selectExperimental('once'),'Missing recovery marker blocks Experimental');
+if ($hasTrial) reject(fn()=>$d->selectExperimental('once'),'Missing recovery marker blocks Experimental');
 $d->confirm();
 ok($d->recovered($id,$failedState,true) && $d->state($id)===$failedState &&
    !str_contains($d->status(),'Recovery not recorded'),'Exact fallback confirmation repairs the marker without reboot');
-if ($experiments) {
+if ($hasTrial) {
     $d->selectExperimental('once');
     ok(is_file($choice),'Repaired confirmation immediately allows a matching trial');
     $d->standard();
@@ -853,6 +924,7 @@ foreach (obj(read("$root/images.json")) as $os=>$kernel) {
     $d->early($slot);
     ok(end($d->loaded)===[$kernel,$revisions[$os]],"Offline $os selects $kernel");
     $d->confirm();
+    checkCoverage($d,$experiments);
 }
 boot('7.4.0');
 $d->early($slot);

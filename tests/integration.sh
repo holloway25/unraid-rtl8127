@@ -70,8 +70,8 @@ check(trim(read("$dev/driver_override"))==='r8127','Lost reservation');
 $test->confirm();
 save('/tmp/confirmed-revision',(string)$test->active()[2]);
 $trials=obj(read($test->base.'/experimental.json'));
-if ($trials) {
-    $standard=$test->active();
+$standard=$test->active();
+if (isset($trials[$standard[1]])) {
     $test->selectExperimental('once');
     check($test->active()===$standard,'Selection touched the live driver');
     // Simulated cold boot. The test root contains only fixture PCI devices.
@@ -89,6 +89,13 @@ if ($trials) {
         check(!is_file($test->base.'/selection'),'Trial was not consumed');
     }
     echo "PASS Experimental trial and automatic Standard return\n";
+} else {
+    $error='';
+    try { $test->selectExperimental('once'); } catch (\Throwable $e) { $error=$e->getMessage(); }
+    check($error==='No Experimental build for this image' && $test->active()===$standard &&
+          !isset($standard[5]) && !is_file($test->base.'/selection') &&
+          $test->current()[0]['sha256']===$standard[4],'Standard-only image did not remain operational');
+    echo "PASS Standard works without Experimental coverage for this image\n";
 }
 
 echo "PASS stock depmod and modinfo, simulated insertion, cleanup and rescan\n";

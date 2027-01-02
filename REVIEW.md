@@ -1,4 +1,16 @@
-# Release review for 2027.01.02
+# Release review for 2027.01.02a
+
+All three findings were reproduced against the 2027.01.02 source in isolation. All eight signed driver records are unchanged. Standard remains the default and Experimental revision 4 remains opt-in.
+
+| Finding | Fix and regression coverage |
+| --- | --- |
+| P3-01 | Pending Standard retries block redundant link confirmation in Settings and the backend. Revision 3 remained selected with and without revision 4 staged. Direct confirmation attempts preserved the saved retry and original history. |
+| P4-01 | An eligible boot consumes a retry before accessing cached drivers. Tests removed only the fallback and then both packages. Neither repair nor another device event revived the retry. A new explicit request worked. Safe Mode, unrelated adapters and other images preserved the original request. |
+| P5-01 | Tests check Experimental availability on the active image. With the 7.4.1 Experimental record omitted, Standard still booted, Settings refused both Experimental actions and the other images retained Experimental support. GitHub runs all three package configurations. |
+
+The combined suite passed 395 checks, the mixed suite 234 and Standard alone 237. All 23 discovery and six negative release checks passed. Twelve isolated release tests covered native updates, signed updates and catalog refresh. Eight additional signed upgrade tests covered mixed and Standard-only packages across all four Unraid images. The public package contains both driver variants for every image. Physical RTL8127ATF SFP+ and multi-VLAN testing remain pending.
+
+## Release review for 2027.01.02
 
 All three issues were reproduced using the 2027.01.01g source in isolation. All eight signed driver records are unchanged. Original Realtek remains Standard and Experimental revision 4 remains opt-in.
 
