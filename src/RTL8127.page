@@ -9,6 +9,7 @@ require_once '/usr/local/emhttp/plugins/unraid-rtl8127/driver.php';
 $rtl = new \RTL8127\Driver();
 $escape8127 = static fn($s) => htmlspecialchars((string)$s, ENT_QUOTES|ENT_SUBSTITUTE, 'UTF-8');
 $rtlNotice = '';
+$rtlAutoRequest=null;
 $rtlToken = $var['csrf_token'] ?? '';
 try {
     if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['rtl_action'])) {
@@ -38,8 +39,11 @@ try {
                 $rtl->configure($_POST['slot']??'');
                 $rtlNotice='Selection saved for the next boot.'; break;
             case 'disable': $rtl->configure('off'); $rtlNotice='Stock selection will resume at the next boot.'; break;
-            case 'auto-on': $rtl->autoPlugin(true); $rtlNotice='Signed plugin updates enabled.'; break;
-            case 'auto-off': $rtl->autoPlugin(false); $rtlNotice='Plugin updates are manual.'; break;
+            case 'auto-on':
+            case 'auto-off':
+                $rtlAutoRequest=$_POST['rtl_action']==='auto-on';
+                $rtl->autoPlugin($rtlAutoRequest);
+                break;
             case 'confirm': $rtl->confirm(); $rtlNotice='Current driver marked as working.'; break;
             case 'retry': $rtl->retry(); $rtlNotice='Trial allowed again on the next matching boot.'; break;
             default: throw new \InvalidArgumentException('Unknown action');
@@ -49,6 +53,21 @@ try {
 finally { if (isset($rtlLock) && is_resource($rtlLock)) fclose($rtlLock); }
 try { $rtlText=$rtl->status($rtlCanRetry); }
 catch (\Throwable $err) { $rtlText='Cannot verify status. '.$err->getMessage(); $rtlCanRetry=false; }
+$rtlAuto=null;
+$rtlAutoError='';
+try {
+    $rtl->bootStorage();
+    $rtlFlag=$rtl->base.'/auto-plugin';
+    clearstatcache(true,$rtlFlag);
+    $rtlEntries=@scandir($rtl->base);
+    \RTL8127\check($rtlEntries!==false && (!in_array('auto-plugin',$rtlEntries,true) ||
+                   (is_file($rtlFlag) && !is_link($rtlFlag))),'Cannot verify the saved update setting.');
+    $rtlAuto=in_array('auto-plugin',$rtlEntries,true);
+    if ($rtlAutoRequest!==null && $rtlNotice==='') {
+        \RTL8127\check($rtlAuto===$rtlAutoRequest,'Could not save the update setting.');
+        $rtlNotice=$rtlAuto?'Automatic plugin updates are on.':'Automatic plugin updates are off.';
+    }
+} catch (\Throwable $err) { $rtlAutoError=$err->getMessage(); }
 $rtlSelected=is_file($rtl->base.'/selection') || is_file($rtl->run.'/cancel-pending');
 $rtlTesting=false;
 $rtlRetryPending=false;
@@ -65,15 +84,40 @@ try {
 } catch (\Throwable $err) { $rtlChoiceError=$err->getMessage(); }
 ?>
 <div style="max-width:860px;padding:1em">
-<h2>Realtek RTL8127ATF SFP+ · <?=$escape8127(\RTL8127\VERSION)?></h2>
+<h2>Realtek RTL8127ATF SFP+ · <?=$escape8127(\RTL8127\VERSION)?> <small>by Holloway25</small></h2>
 <p>The shared driver also supports copper cards. Verify the selected PCI address against the physical adapter.</p>
 <p>Driver packages are checked every six hours. Unraid will notify you when a restart is needed to activate an updated driver. The plugin never restarts the server. Reload status after staging an OS update to check the next boot image.</p>
-<strong><?=$escape8127($rtlNotice)?></strong>
+<?php if ($rtlNotice!==''): ?>
+<p role="status"><strong><?=$escape8127($rtlNotice)?></strong></p>
+<?php endif; ?>
 <pre style="white-space:pre-wrap;overflow-wrap:anywhere"><?=$escape8127($rtlText)?></pre>
 <form method="post">
 <input type="hidden" name="csrf_token" value="<?=$escape8127($rtlToken)?>">
 <button type="submit" name="rtl_action" value="refresh">Check for drivers</button>
 <button type="button" onclick="location.assign(location.pathname)">Reload status</button>
+<h3>Plugin updates</h3>
+<style>
+#rtl8127-auto {display:inline-flex;align-items:center;gap:.65em;padding:.5em .75em;min-height:2.5em;
+  background:transparent;color:inherit;border:1px solid currentColor;border-radius:.4em;
+  height:auto;max-width:100%;white-space:normal;font:inherit;text-transform:none;letter-spacing:normal;cursor:pointer}
+#rtl8127-auto:focus-visible {outline:2px solid currentColor;outline-offset:3px}
+#rtl8127-auto .rtl-track {display:flex;align-items:center;flex:none;width:2.5em;height:1.4em;border-radius:1em;background:#646c76}
+#rtl8127-auto .rtl-track::before {content:"";display:block;width:1em;height:1em;margin:0 .2em;border-radius:50%;background:white}
+#rtl8127-auto[aria-checked="true"] .rtl-track {background:#087b54;justify-content:flex-end}
+#rtl8127-auto strong {min-width:2em;text-align:left}
+</style>
+<?php if ($rtlAuto!==null): ?>
+<button id="rtl8127-auto" type="submit" role="switch" name="rtl_action" value="<?=$rtlAuto?'auto-off':'auto-on'?>"
+        aria-checked="<?=$rtlAuto?'true':'false'?>" aria-labelledby="rtl8127-auto-label" aria-describedby="rtl8127-auto-help">
+<span id="rtl8127-auto-label">Automatic plugin updates</span>
+<span class="rtl-track" aria-hidden="true"></span>
+<strong><?=$rtlAuto?'On':'Off'?></strong>
+</button>
+<?php else: ?>
+<strong>Automatic plugin updates · Unknown</strong>
+<?php endif; ?>
+<?php if ($rtlAutoError!==''): ?><p role="alert"><?=$escape8127($rtlAutoError)?></p><?php endif; ?>
+<p id="rtl8127-auto-help">When on, the six-hour check also verifies and installs newer signed versions of this plugin. When off, update it manually through Plugins. Standard driver downloads continue either way. This setting never updates Unraid or restarts the server.</p>
 <h3>Driver selection</h3>
 <p><strong>Standard</strong> uses the original Realtek driver. <strong>Experimental</strong> tests the patched driver on this Unraid image only. Changes take effect at boot. The live connection stays in place.</p>
 <?php if ($rtlSelected): ?>
@@ -94,13 +138,6 @@ try {
 <button type="submit" name="rtl_action" value="experimental">Try Experimental for one boot</button>
 <button type="submit" name="rtl_action" value="enable-experimental">Enable Experimental</button>
 <?php endif; ?>
-<?php endif; ?>
-<h3>Plugin updates</h3>
-<p>Driver downloads are automatic. Installing newer signed versions of the plugin itself is optional.</p>
-<?php if (is_file($rtl->base.'/auto-plugin')): ?>
-<button type="submit" name="rtl_action" value="auto-off">Switch to manual plugin updates</button>
-<?php else: ?>
-<button type="submit" name="rtl_action" value="auto-on">Enable automatic plugin updates</button>
 <?php endif; ?>
 <h3>Early boot selection</h3>
 <p>Use a separate test machine with console access. Hardware binding and recovery still need testing. No adapter will be changed while the server is running.</p>

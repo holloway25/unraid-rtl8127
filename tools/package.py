@@ -35,11 +35,11 @@ def module(pin,path,fmt):
 def manifest_bytes(seed,pub,version):
     src=ROOT/'src'
     php=(src/'driver.php').read_text().replace('@@PUBKEY@@',pub).replace('@@VERSION@@',version).encode()
-    xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='holloway25',version=version,
+    xml=ET.Element('PLUGIN',name='unraid-rtl8127',author='Holloway25',version=version,
                    icon='icon-network',launch='Settings/RTL8127',pluginURL=URL,min='7.4.0-beta.1',max='7.4.999',support='https://github.com/holloway25/unraid-rtl8127')
-    changes=('A verified running kernel or build ID mismatch now preserves a pending Standard retry. '
-             'Missing packages still spend a matching attempt. Incomplete release listings no longer '
-             'block discovery of independent kernels. Driver files are unchanged.')
+    changes=('Settings now shows an On/Off switch for automatic signed plugin updates. '
+             'Your saved preference is preserved. Automatic Standard driver downloads continue '
+             'either way. The author is displayed as Holloway25. Driver files are unchanged.')
     ET.SubElement(xml,'CHANGES').text=changes
     def file(name,data,mode='0644'):
         f=ET.SubElement(xml,'FILE',Name=name,Type='base64',Mode=mode)

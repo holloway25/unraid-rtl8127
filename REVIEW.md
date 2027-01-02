@@ -1,4 +1,14 @@
-# Release review for 2027.01.02b
+# Release review for 2027.01.02c
+
+The automatic plugin update switch reports the saved preference and confirms a change after reading it back. It defaults to Off. When the boot storage check fails the page shows Unknown and withholds the switch. The plugin list and Settings page credit Holloway25.
+
+- The switch was tested without an RTL8127 installed. Tests covered enabled and disabled preferences across upgrades and offline installation, switching both ways, reloading, repeated submissions, stale sessions, lock contention and unavailable boot storage. Changing the setting left the loader and current installation alone.
+- Browser tests exercised mouse and keyboard submission with light and dark Unraid styles, including a narrow viewport. The control exposes its name and current state to assistive technology.
+- Local validation covered 419 combined, 258 mixed and 261 Standard-only checks, 28 discovery tests, six negative release tests and 20 isolated upgrade and refresh scenarios across the four supported Unraid images.
+
+All eight signed driver records match 2027.01.02b. The loader, update schedule and driver selection logic are unchanged. Physical RTL8127ATF SFP+ and multi-VLAN testing remain pending.
+
+## Release review for 2027.01.02b
 
 Both findings were reproduced on 2027.01.02a. Standard remains the default. The four Standard and four opt-in Experimental revision 4 driver records are unchanged.
 

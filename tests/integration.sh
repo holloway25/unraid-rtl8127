@@ -29,7 +29,7 @@ mkdir "$d/root"
 tail -c +"$offset" "$input/bzroot" | zstd -dc | bwrap --unshare-all --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --dev /dev --bind "$d/root" /out --chdir /out /usr/bin/cpio --quiet --no-absolute-filenames --no-preserve-owner -id 'bin/*' 'etc/*' 'lib64/*' 'sbin/*' 'var/*'
 unsquashfs -processors 4 -no-progress -no-xattrs -d "$d/root/usr" "$input/bzmodules" bin sbin lib64 local/emhttp local/sbin share/zoneinfo >"$d/log"
 mkdir -p "$d/root"/{boot/config/plugins,boot/config/plugins-removed,run,tmp/plugins,proc,dev,sys,var/log/plugins,var/local/emhttp}
-cp tests/listing.php tests/selector.php "$d/root/tmp/"
+cp tests/listing.php tests/selector.php tests/updates.php "$d/root/tmp/"
 python3 - "$dist/unraid-rtl8127.plg" > "$d/root/tmp/repeat-remove" <<'PYTHON'
 import sys
 import xml.etree.ElementTree as ET
@@ -201,6 +201,7 @@ if [[ $MODE != catalog ]]; then
   test "$(find /boot/config/plugins/unraid-rtl8127/cache -type f | wc -l)" = "$EXPECTED"
   test "$(grep -c scheduled /etc/cron.d/root)" = 1
   php /tmp/listing.php
+  php /tmp/updates.php
   mkdir -p /sys/bus/pci/devices/0000:04:00.0/net/eth6
   dev=/sys/bus/pci/devices/0000:04:00.0
   echo 0x10ec > "$dev/vendor"

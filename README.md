@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.02b** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.02c** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -19,11 +19,19 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 | 7.4.2-rc.1 | 6.18.68-Unraid | 11.017.02-NAPI-DASH | 70,920 bytes |
 | 7.4.2-rc.2 | 6.18.71-Unraid | 11.017.02-NAPI-DASH | 70,828 bytes |
 
+## Automatic plugin updates
+
+In **Settings → Realtek RTL8127 Driver**, the **Automatic plugin updates** switch shows the saved setting. Select it once to change it. It defaults to **Off** and survives a restart or plugin upgrade. **Unknown** means the plugin could not verify the saved preference. Check boot storage before trying again.
+
+- **On** lets the scheduled six-hour check verify the signed catalog and install a newer plugin through Unraid's plugin manager after the download matches the signed checksum.
+- **Off** leaves plugin installation to the normal Unraid plugin manager. The scheduled check still downloads signed Standard drivers.
+- **Check for drivers** only refreshes driver packages. Changing the switch does not start an installation, change the running driver, update Unraid or restart the server.
+
 ## Switching between Standard and Experimental
 
 **Standard** is the default and uses the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
-**Upgrading from 2027.01.02a?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
+**Upgrading from 2027.01.02b?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
 
 **Upgrading from Experimental revision 3?** Revision 4 changes the Experimental package hash. The next normal boot uses Standard. Verify the link, confirm Standard if needed and select revision 4 explicitly. An existing choice only persists for the same adapter address, boot image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
 
@@ -142,7 +150,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02b --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02c --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 python3 tests/variants.py --key "$BENCH_KEY"
 for mode in mixed standard; do
