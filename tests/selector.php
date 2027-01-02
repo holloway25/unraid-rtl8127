@@ -10,7 +10,8 @@ $d=new Driver();
 function page(string $action='',string $ack='',string $token='fixture'): string {
     $var=['csrf_token'=>'fixture'];
     $_SERVER['REQUEST_METHOD']=$action?'POST':'GET';
-    $_POST=['csrf_token'=>$token,'rtl_action'=>$action,'trial_ack'=>$ack];
+    // The native Unraid preprocessor consumes csrf_token before the page runs.
+    $_POST=['rtl_csrf_token'=>$token,'rtl_action'=>$action,'trial_ack'=>$ack];
     ob_start();
     include APP.'/RTL8127.page';
     return ob_get_clean();

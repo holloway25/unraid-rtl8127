@@ -13,7 +13,11 @@ $rtlAutoRequest=null;
 $rtlToken = $var['csrf_token'] ?? '';
 try {
     if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['rtl_action'])) {
-        \RTL8127\check($rtlToken && hash_equals($rtlToken, $_POST['csrf_token']??''),'Reload the page to renew the session');
+        // Unraid validates and removes csrf_token before rendering Settings.
+        // Check the plugin's own submitted copy against the current session.
+        $rtlSubmitted=$_POST['rtl_csrf_token']??null;
+        \RTL8127\check(is_string($rtlToken) && $rtlToken!=='' && is_string($rtlSubmitted) &&
+                       hash_equals($rtlToken,$rtlSubmitted),'Reload the page to renew the session');
         $rtlLock=$rtl->lock();
         switch ($_POST['rtl_action']) {
             case 'standard':
@@ -93,6 +97,7 @@ try {
 <pre style="white-space:pre-wrap;overflow-wrap:anywhere"><?=$escape8127($rtlText)?></pre>
 <form method="post">
 <input type="hidden" name="csrf_token" value="<?=$escape8127($rtlToken)?>">
+<input type="hidden" name="rtl_csrf_token" value="<?=$escape8127($rtlToken)?>">
 <button type="submit" name="rtl_action" value="refresh">Check for drivers</button>
 <button type="button" onclick="location.assign(location.pathname)">Reload status</button>
 <h3>Plugin updates</h3>

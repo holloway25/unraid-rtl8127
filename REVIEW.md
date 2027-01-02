@@ -1,4 +1,16 @@
-# Release review for 2027.01.02c
+# Release review for 2027.01.02d
+
+Reproduced the failed switch on 2027.01.02c with the Unraid 7.4.1 Settings template. Unraid validated and removed the native form token before the page ran. The plugin then rejected a valid submission. This affected the shared form for other Settings actions as well. The earlier browser and PHP tests missed the processing step between form submission and rendering.
+
+The form now includes a separate plugin field checked against the current token. Native Unraid validation remains in place. Reopen Settings after upgrading so the browser has the new form.
+
+- Sixteen isolated cases ran actual requests through Unraid PHP CGI, its request preprocessor and Settings template across all four supported images. Both switch positions persisted across fresh requests. Missing or stale native and plugin tokens were rejected without changing the setting.
+- An Edge browser test submitted the rendered form to the isolated 7.4.1 CGI fixture with mouse and keyboard, then checked the saved state on a new page load in each direction.
+- All 20 isolated upgrade and refresh scenarios, 419 combined, 258 mixed and 261 Standard-only checks, 28 discovery tests and six release rejection tests passed.
+
+The default, saved preferences, driver loader and all eight driver records are unchanged from 2027.01.02c. Physical RTL8127ATF SFP+ and multi-VLAN testing remain pending.
+
+## Release review for 2027.01.02c
 
 The automatic plugin update switch reports the saved preference and confirms a change after reading it back. It defaults to Off. When the boot storage check fails the page shows Unknown and withholds the switch. The plugin list and Settings page credit Holloway25.
 

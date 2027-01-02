@@ -7,7 +7,8 @@ check($d->devices()===[] && !$d->slot() && !is_file($d->rule),'Expected a disabl
 function updatesPage(string $action='',string $token='fixture'): string {
     $var=['csrf_token'=>'fixture'];
     $_SERVER['REQUEST_METHOD']=$action?'POST':'GET';
-    $_POST=['csrf_token'=>$token,'rtl_action'=>$action];
+    // The native Unraid preprocessor consumes csrf_token before the page runs.
+    $_POST=['rtl_csrf_token'=>$token,'rtl_action'=>$action];
     ob_start();
     include APP.'/RTL8127.page';
     return ob_get_clean();
