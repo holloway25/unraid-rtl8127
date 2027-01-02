@@ -1,4 +1,15 @@
-# Release review for 2027.01.02a
+# Release review for 2027.01.02b
+
+Both findings were reproduced on 2027.01.02a. Standard remains the default. The four Standard and four opt-in Experimental revision 4 driver records are unchanged.
+
+| Finding | Fix and regression coverage |
+| --- | --- |
+| P4-01 | A signed Standard record for the selected boot image identifies the expected kernel before the loader spends an exact retry. Version, build ID and combined mismatches preserved the request without binding the card. A matching boot then loaded revision 3 once and returned to revision 1 after no confirmation. Tests also covered a missing fallback, damaged replacement and only an older signed record remaining. Missing packages on an eligible boot still spend the retry. |
+| P5-01 | Discovery reports incomplete listings and leaves independent releases eligible. Omitted and null fields were tested in the index, Next updater, checksum lookup and USB Creator. Supplied values still undergo validation and conflict checks. USB-only releases retain mandatory post-download confirmation. Incomplete final confirmations fail. |
+
+Local tests passed 419 checks with full coverage, 258 with mixed coverage and 261 with Standard only. All 28 discovery tests and six negative release tests passed. Twelve isolated native, signed and catalog tests plus eight mixed and Standard-only upgrades passed across all four supported images. Physical RTL8127ATF SFP+ and multi-VLAN testing remain pending.
+
+## Release review for 2027.01.02a
 
 All three findings were reproduced against the 2027.01.02 source in isolation. All eight signed driver records are unchanged. Standard remains the default and Experimental revision 4 remains opt-in.
 

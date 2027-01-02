@@ -1,6 +1,6 @@
 # RTL8127 for Unraid 7.4
 
-**Release 2027.01.02a** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
+**Release 2027.01.02b** · [Download the plugin](https://github.com/holloway25/unraid-rtl8127/releases/latest/download/unraid-rtl8127.plg) · [Release notes, source and checksums](https://github.com/holloway25/unraid-rtl8127/releases/latest)
 
 In Unraid, go to **Plugins → Install Plugin** and paste this URL.
 
@@ -23,7 +23,7 @@ Open **Plugins → Installed Plugins → Realtek RTL8127 Driver** and select the
 
 **Standard** is the default and uses the original Realtek driver. **Experimental** is a separately signed build with [SFP+, receive queue, VLAN and recovery changes](trial/README.md). Both variants are included for the four images above. The table shows Standard sizes. There is no measured performance advantage. Use a spare machine with a separate management link and console.
 
-**Upgrading from 2027.01.02?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
+**Upgrading from 2027.01.02a?** All eight driver packages are unchanged. A valid saved revision 4 choice still applies to its matching image and PCI address.
 
 **Upgrading from Experimental revision 3?** Revision 4 changes the Experimental package hash. The next normal boot uses Standard. Verify the link, confirm Standard if needed and select revision 4 explicitly. An existing choice only persists for the same adapter address, boot image and signed package. The plugin cannot distinguish two physical adapters installed at the same PCI address.
 
@@ -60,7 +60,7 @@ For example, a current link of **Gen 3 x1** with a **Gen 4 x1** card maximum pro
 
 The watcher checks the [public release index](https://releases.unraid.net/json?includePublic=1), the [Next updater](https://releases.unraid.net/os?branch=next) and the [USB Creator list](https://releases.unraid.net/usb-creator). It considers 7.4 stable releases, betas and RCs. These queries need no server identity or licence. RCs may appear in the index without a usable download link.
 
-If a Next checksum lookup times out, that release stays pending for another scan. Independent USB Creator entries continue through verification. A conflicting digest or unpublished archive still fails validation.
+The watcher reports missing required fields and defers only the affected release. A missing Next checksum or incomplete Next lookup stays pending even if USB Creator lists that version. Other releases continue through verification. A malformed download location, conflicting digest or failed archive check still stops the build.
 
 The Next updater supplied the current RC checksum. USB Creator also listed the superseded RC. A USB Creator link contains an identifier that differs from the archive checksum. The builder measures the downloaded ZIP and looks up its SHA-256 with Unraid. The returned record must be public and published, with the same version, location, filename, byte size and digest. Verification precedes extraction. A release without a public download stays pending.
 
@@ -123,7 +123,7 @@ If boot storage could not record a successful recovery, restore write access and
 
 A retry grants one attempt for the selected PCI address, boot image, failed revision and exact signed module hash. If that package is missing, damaged or changed at boot, the loader selects a verified confirmed fallback. It cannot substitute a different failed revision. While a retry is pending, Settings hides **Confirm working link** and the backend rejects stale confirmation requests. Previewing the boot choice and staging newer packages leave the exact retry in place.
 
-On writable boot storage, the first eligible boot of the selected adapter and image consumes the retry before reading cached packages. If the working fallback is missing, repair it and boot the fallback. Use **Retry on next boot** again if another attempt is wanted. Restoring packages alone cannot revive a spent retry. Safe Mode, unrelated adapters and other boot images do not consume it. If the loader cannot clear a request it stays on the fallback. Repair storage and disable the loader to cancel a pending request before restarting.
+The loader checks the running kernel version and build ID against a signed Standard package for the selected boot image. A verified mismatch stops loading and preserves the request for a matching boot. On writable boot storage the first eligible boot consumes the retry before driver selection, even if no readable signed record remains to establish a mismatch. If the working fallback is missing, repair it and boot the fallback. Use **Retry on next boot** again if another attempt is wanted. Restoring packages alone cannot revive a spent retry. Safe Mode, unrelated adapters and other boot images do not consume it. If the loader cannot clear a request it stays on the fallback. Repair storage and disable the loader to cancel a pending request before restarting.
 
 Until the first confirmation for a new image there is no earlier working revision for that image.
 
@@ -142,7 +142,7 @@ python3 tests/discovery.py
 python3 tools/watch.py
 for target in targets/*; do python3 tools/prepare.py "$(basename "$target")" --with-trials; done
 python3 tools/discover.py --stage
-python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02a --experimental
+python3 tools/package.py --key "$BENCH_KEY" --version 2027.01.02b --experimental
 python3 tests/run.py --images build --key "$BENCH_KEY"
 python3 tests/variants.py --key "$BENCH_KEY"
 for mode in mixed standard; do

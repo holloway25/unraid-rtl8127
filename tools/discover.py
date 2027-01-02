@@ -13,7 +13,7 @@ from pathlib import Path
 from kernel import check, identify
 from package import b64, compact
 from prepare import MIRROR, ROOT, acquire, curl, extract, hashes, sha, toolchain_urls
-from releases import OS, SHA, available, location, obtain, size_bytes
+from releases import OS, SHA, available, obtain, validate_metadata, waiting_reason
 
 TOOLS = ROOT/'tools'
 BASE = json.loads((ROOT/'targets/7.4.1/target.json').read_text())
@@ -43,26 +43,19 @@ def plan(rows, known):
     pinned = {v:h for t in known for v,h in t['releases'].items()}
     new, waiting, seen = {}, [], {}
     for row in rows:
-        v = row.get('version','')
-        if not OS.fullmatch(v):
+        v = row.get('version')
+        if v is None or not OS.fullmatch(v):
             continue
+        validate_metadata(v,row)
         digest = row.get('sha256')
         check(v not in seen or seen[v]==digest, 'Conflicting feed entries for '+v)
         seen[v] = digest
         if v in pinned:
             check(not digest or digest==pinned[v], 'Previously verified archive changed: '+v)
             continue
-        if (row.get('lookup_pending') or not row.get('url') or (not digest and not row.get('needs_lookup')) or
-            any(row.get(k) is False for k in ('downloadable','public','published'))):
+        if waiting_reason(row):
             waiting.append(v)
             continue
-        location(v,row['url'])
-        check((not digest and row.get('needs_lookup')) or
-              (isinstance(digest,str) and SHA.fullmatch(digest)),'Invalid release digest')
-        if row.get('size') is None:
-            waiting.append(v)
-            continue
-        size_bytes(row)
         new[v] = row
     check(seen,'No 7.4 feed rows')
     return new, sorted(set(waiting))
@@ -159,7 +152,8 @@ def build(rows,known,cache_by_version=None,evidence=None):
     todo,waiting = plan(rows,known)
     by_image={m['image']:m for m in known}
     changes={}
-    for v in waiting: print(v,'waiting for a public archive, size and checksum')
+    for row in rows:
+        if row.get('version') in waiting: print(row['version'],waiting_reason(row))
     for v,row in sorted(todo.items()):
         cache=cache_by_version[v] if cache_by_version is not None else None
         print('Inspecting',v,flush=True)

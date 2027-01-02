@@ -705,6 +705,21 @@ class Driver {
             throw $e;
         }
     }
+    private function checkRetryKernel(string $id,string $kernel,string $build,array $state): void {
+        // A signed record for this exact bzimage identifies the kernel even
+        // when one side of the retry is gone. Never infer a mismatch from
+        // unreadable packages or let a broken cache extend the retry.
+        $revisions=[$state['good'],$state['trial']];
+        foreach (glob($this->base.'/cache/'.$id.'/?????????.json')?:[] as $file)
+            $revisions[]=(int)basename($file);
+        foreach (array_unique($revisions) as $revision) {
+            try { $r=$this->cachedStandard($id,$revision); }
+            catch (\Throwable) { continue; }
+            check($r['kernel']===$kernel && $r['build_id']===$build,
+                  'Running kernel mismatch. Standard retry retained for the matching kernel and build.');
+            return;
+        }
+    }
     function early(string $slot): void {
         check(!file_exists($this->root.'/boot/unraidsafemode') && !preg_match('/\bunraidsafemode\b/',read($this->root.'/proc/cmdline')),'Safe mode');
         check($slot!=='' && $this->slot()===$slot && !file_exists($this->run.'/active') &&
@@ -719,8 +734,8 @@ class Driver {
         $retry=$this->retryHash($id,$s);
         $fallbackOnly=false;
         if ($retry!==null) {
-            // Spend the exact retry before opening *any* package. A missing
-            // fallback can make selection throw, even for a valid replacement.
+            $this->checkRetryKernel($id,$kernel,$build,$s);
+            // Spend the attempt before selection, even if no package is usable.
             save($this->run.'/attempted','1');
             try { $this->resetRecovery($id); }
             catch (\Throwable) {

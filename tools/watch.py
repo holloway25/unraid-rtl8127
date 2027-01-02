@@ -6,15 +6,15 @@ import os
 import re
 from prepare import get
 from discover import plan, targets
-from releases import available
+from releases import available, waiting_reason
 
 UPSTREAM='https://api.github.com/repos/openwrt/rtl8127/releases/latest'
 
 def kernel_report(rows,known):
     todo,waiting=plan(rows,known)
     statuses={v:'Pinned' for target in known for v in target['releases']}
-    for version in waiting:
-        statuses[version]='Waiting for public archive, size and checksum'
+    for row in rows:
+        if row.get('version') in waiting: statuses[row['version']]=waiting_reason(row)
     for version,row in todo.items():
         statuses[version]=('Build pending USB archive verification' if row.get('needs_lookup')
                            else 'Build pending verified download')

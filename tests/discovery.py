@@ -179,6 +179,91 @@ class Discovery(unittest.TestCase):
         item['image_download_size']=0
         with self.assertRaises(ValueError): self.rows()
 
+    def test_missing_metadata_is_local_and_reported(self):
+        for source,fields in [('feed',('url','sha256')),('USB',('url',)),('Next',('sha256',)),
+                              ('lookup',('url','sha256','size','public','published','version','basefile'))]:
+            for field in fields:
+                for null in (False,True):
+                    with self.subTest(source=source,field=field,null=null):
+                        self.setUp()
+                        extra=self.entry('7.4.99-beta.3')
+                        self.data[FEED].append(extra)
+                        row={'feed':extra,'USB':self.data[USB]['os_list'][0]['subitems'][0],
+                             'Next':self.data[NEXT],'lookup':self.data[self.lookup]}[source]
+                        if null: row[field]=None
+                        else: del row[field]
+                        if source=='Next': del self.data[self.lookup]
+                        affected={'feed':extra['version'],'USB':self.older}.get(source,self.version)
+                        rows=self.rows()
+                        new,waiting=plan(rows,[])
+                        self.assertEqual(set(new),{self.version,self.older,extra['version']}-{affected})
+                        self.assertEqual(waiting,[affected])
+                        with patch('builtins.print') as report:
+                            self.assertTrue(kernel_report(rows,[]))
+                        reason,=[call.args[-1] for call in report.call_args_list if call.args[0]==affected]
+                        self.assertIn(field,reason)
+                        if source=='lookup':
+                            with tempfile.TemporaryDirectory() as tmp:
+                                p=Path(tmp)/'download'
+                                p.write_bytes(self.content)
+                                with self.assertRaises(ValueError):
+                                    confirm(self.entry(self.version),p,self.data.__getitem__)
+
+    def test_unidentified_entries_do_not_block_independent_versions(self):
+        self.data[FEED].extend([{},dict(version=None)])
+        self.data[NEXT]['version']=None
+        self.data[USB]['os_list'].append(dict(name=None,subitems=None))
+        with self.assertWarns(UserWarning):
+            new,waiting=plan(self.rows(),[])
+        self.assertEqual((set(new),waiting),({self.older},[self.version]))
+        self.data[NEXT]['version']=self.version
+        self.data[USB]['os_list']=None
+        with self.assertWarns(UserWarning):
+            self.assertEqual(set(plan(self.rows(),[])[0]),{self.version})
+
+    def test_optional_metadata_uses_official_confirmation(self):
+        # USB normally omits the checksum and Next normally omits the URL.
+        for null in (False,True):
+            if null:
+                self.data[USB]['os_list'][0]['subitems'][0]['sha256']=None
+                self.data[NEXT]['url']=None
+            new,waiting=plan(self.rows(),[])
+            self.assertFalse(waiting)
+            self.assertTrue(new[self.older]['needs_lookup'])
+            self.assertEqual(new[self.version]['url'],self.url(self.version))
+        self.data[USB]['os_list'][0]['subitems'][0]['sha256']='b'*64
+        self.data[self.lookup]=self.entry(self.older)
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'download'
+            p.write_bytes(self.content)
+            self.data[NEXT]={}
+            with self.assertRaisesRegex(ValueError,'checksum mismatch'):
+                confirm(plan(self.rows(),[])[0][self.older],p,self.data.__getitem__)
+
+    def test_incomplete_next_cannot_be_bypassed_or_hide_conflicts(self):
+        self.data[USB]['os_list'].append(dict(name='Unraid '+self.version,url=self.url(self.version),
+                                              image_download_size=len(self.content)))
+        for source,field in [(NEXT,'sha256'),(self.lookup,'url'),(self.lookup,'sha256')]:
+            with self.subTest(source=source,field=field),patch.dict(self.data[source],{field:None}):
+                self.data[FEED]=[self.entry(self.version)]
+                rows=self.rows()
+                self.assertEqual(plan(rows,[])[1],[self.version])
+                with self.assertRaises(ValueError): plan(rows,[dict(releases={self.version:'f'*64})])
+                with patch.dict(self.data[USB]['os_list'][-1],sha256='f'*64):
+                    with self.assertRaises(ValueError): self.rows()
+        self.data[self.lookup]['url']=None
+        self.data[self.lookup]['sha256']='b'*64
+        with self.assertRaises(ValueError): self.rows()
+
+    def test_missing_fields_do_not_excuse_invalid_metadata(self):
+        for row in (self.data[FEED][0],self.data[NEXT],self.data[self.lookup],
+                    self.data[USB]['os_list'][0]['subitems'][0]):
+            for invalid in ('',False,42,'invalid','https://example.org'):
+                for key,other in [('url','sha256'),('sha256','url')]:
+                    with self.subTest(key=key,invalid=invalid),patch.dict(row,{key:invalid,other:None}):
+                        with self.assertRaises(ValueError): self.rows()
+        with self.assertRaises(ValueError): plan([dict(version=self.older,url=None,size=0)],[])
+
     def test_size_limit_precedes_download(self):
         row=self.entry(self.version)
         with tempfile.TemporaryDirectory() as root, patch('releases.subprocess.run') as run:

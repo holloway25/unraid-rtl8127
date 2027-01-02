@@ -719,6 +719,28 @@ ok($d->active()[2]===$revB && $d->current()[0]['revision']===$revB,
    'Without retry both failed revisions remain blocked');
 $ticket=$d->base.'/recovered/'.$id;
 $fourth=dirname($path).'/'.sprintf('%09d.json',$later+1);
+foreach (['kernel','build','both','missing fallback','damaged replacement','only older record'] as $case) {
+    $d->retry();
+    $saved=read($ticket);
+    boot('7.4.1');
+    if ($case!=='build') $d->release='6.18.999-Unraid';
+    if ($case!=='kernel') copy("$root/7.4.0.notes","$root/sys/kernel/notes");
+    if (in_array($case,['missing fallback','only older record'],true)) unlink($path);
+    if (in_array($case,['damaged replacement','only older record'],true)) save($laterPath,'damaged');
+    $before=count($d->loaded);
+    reject(fn()=>$d->onAdd($slot),"Refuse mismatched running kernel ($case)");
+    ok(count($d->loaded)===$before && !is_file($d->run.'/active') && !is_file($d->run.'/attempted') &&
+       read($ticket)===$saved && read($statePath)===$barrier &&
+       str_contains(read($d->run.'/error'),'retry retained'),"Mismatch preserves exact retry and barrier ($case)");
+    if (!is_file($path)) $d->restore($root.'/remote.json',$id,$revB);
+    save($laterPath,$target);
+    boot('7.4.1');
+    $d->onAdd($slot);
+    ok($d->active()[2]===$later && !is_file($ticket),"Matching kernel spends the retained retry ($case)");
+    boot('7.4.1');
+    $d->onAdd($slot);
+    ok($d->active()[2]===$revB,"Unconfirmed replacement falls back after retained retry ($case)");
+}
 foreach ([false,true] as $newer) {
     $label=$newer?'with a newer package':'without a newer package';
     $d->retry();
